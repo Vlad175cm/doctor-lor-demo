@@ -1,0 +1,28 @@
+# Необязательный локальный PostgreSQL для разработки.
+# Демо и тесты работают на SQLite без Docker: см. README.md.
+# Это dev-only контейнер: он слушает только localhost, а пароль обязан
+# приходить из env (см. .env.example), дефолтного пароля в файле нет.
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-doctorlor}
+      POSTGRES_USER: ${POSTGRES_USER:-doctorlor}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set, see .env.example}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - doctorlor_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U $${POSTGRES_USER:-doctorlor} -d $${POSTGRES_DB:-doctorlor}",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  doctorlor_pgdata:
