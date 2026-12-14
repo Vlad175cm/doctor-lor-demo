@@ -19,6 +19,7 @@
 - Новые пароли и секретный путь — только в env и `~/.config/doctor-lor/deploy.env` (не в git).
 - GitHub-репозиторий `Vlad175cm/doctor-lor-demo` сейчас публичный (Render не мог забрать приватный без GitHub-доступа); секретов/PII в tracked-файлах нет.
 - Деплой: Vercel (Next.js) + Render (FastAPI) + Neon (Postgres).
+- Для передачи ИТ-специалисту подготовлены `/home/vlad/Доктор-ЛОР_техническая-документация.docx` и `/home/vlad/Доктор-ЛОР_сообщение-ИТ-специалисту.txt` (вне git, содержат доступы к демо); в документе 20 открытых вопросов для уточнения.
 - Neon: проект `doctor-lor-demo`, регион `aws-eu-central-1`, Postgres 16, ID `curly-credit-89750183`.
 - Vercel CLI авторизован как `vlad175cm`; Neon CLI — `vlad175cm@proton.me`.
 - Локально Docker-демон недоступен, поэтому тесты API идут на SQLite; Postgres используется на Neon для деплоя.
