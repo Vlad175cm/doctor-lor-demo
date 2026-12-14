@@ -7,7 +7,7 @@
 Что: Render-сервис `doctor-lor-api` создан и live; Vercel `doctor-lor-demo` задеплоен; Neon мигрирован и засеян; env Vercel/Render настроены; новые gate/admin пароли и secret path; публичный репозиторий `Vlad175cm/doctor-lor-demo` (без секретов).
 Зачем: живое демо для проверки.
 Файлы: `render.yaml`, env Vercel/Render (не в git), `docs/PROJECT.md`, `docs/TASKS.md`, `docs/DEPLOY.md`.
-Проверка: `https://doctor-lor-api.onrender.com/health` → 200 ok; `/gate` → 200; gate API → 200; secret login → 200; `/admin` → 404; live booking create 201 → admin found → cancel 200; тестовая запись удалена.
+Проверка: `https://doctor-lor-api.onrender.com/health` → 200 ok; `/gate` → 200; gate API → 200; secret login → 200; `/admin` → 404; live booking create 201 → admin found → cancel 200; тестовая запись удалена. После очистки `/tmp/opencode` gate/admin-пароли, session secret и secret path перевыпущены и сохранены в `~/.config/doctor-lor/deploy.env`; админ-пароль обновлён в Neon, Vercel передеплоен, проверки повторены.
 
 
 ### 2026-12-14 — T-031 — GitHub, Neon и Vercel
