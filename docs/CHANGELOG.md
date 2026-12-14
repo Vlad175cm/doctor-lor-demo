@@ -2,6 +2,22 @@
 
 ## 2026-12
 
+### 2026-12-14 — T-007 — Деплой Vercel + Render + Neon
+
+Что: Render-сервис `doctor-lor-api` создан и live; Vercel `doctor-lor-demo` задеплоен; Neon мигрирован и засеян; env Vercel/Render настроены; новые gate/admin пароли и secret path; публичный репозиторий `Vlad175cm/doctor-lor-demo` (без секретов).
+Зачем: живое демо для проверки.
+Файлы: `render.yaml`, env Vercel/Render (не в git), `docs/PROJECT.md`, `docs/TASKS.md`, `docs/DEPLOY.md`.
+Проверка: `https://doctor-lor-api.onrender.com/health` → 200 ok; `/gate` → 200; gate API → 200; secret login → 200; `/admin` → 404; live booking create 201 → admin found → cancel 200; тестовая запись удалена.
+
+
+### 2026-12-14 — T-031 — GitHub, Neon и Vercel
+
+Что: создан приватный GitHub-репозиторий `Vlad175cm/doctor-lor-demo`; миграции и seed применены к Neon; Vercel-проект `doctor-lor-demo` задеплоен на `https://doctor-lor-demo.vercel.app` с новыми env; gate пока 503 до Render.
+Зачем: подготовить демо-деплой Vercel + Render + Neon.
+Файлы: git-репозиторий, `render.yaml`, env Vercel (не в git).
+Проверка: `https://doctor-lor-demo.vercel.app/gate` → 200 (HTML), `/api/gate` → 503 ожидаемо без API; Neon 32 услуги/1 owner.
+
+
 ### 2026-12-14 — T-029 — Документация и очистка базы
 
 Что: написаны CODE_GUIDE, ADMIN_GUIDE, DATABASE, обновлён DEPLOY/README; локальная база очищена от тестовых записей, `ivanova`, исключений и аудита, оставлен `lyzlov`; бэкап в `/tmp/opencode`.
