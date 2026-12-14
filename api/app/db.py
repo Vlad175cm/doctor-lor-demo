@@ -19,7 +19,9 @@ class Base(DeclarativeBase):
 
 
 def _engine_kwargs(url: str) -> dict:
-    kwargs: dict = {"pool_pre_ping": True}
+    # hide_parameters=True: при ошибке SQLAlchemy не печатает в лог
+    # связанные значения (телефон, ФИО и другие ПДн).
+    kwargs: dict = {"pool_pre_ping": True, "hide_parameters": True}
     if url.startswith("sqlite"):
         # SQLite по умолчанию запрещает соединение из чужого потока.
         kwargs["connect_args"] = {"check_same_thread": False}

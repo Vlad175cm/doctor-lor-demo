@@ -1,6 +1,7 @@
 import importlib
 
 import pytest
+from pydantic import ValidationError
 
 from app.config import DEV_API_INTERNAL_TOKEN, DEV_JWT_SECRET, Settings
 
@@ -59,15 +60,45 @@ def test_missing_app_env_defaults_to_production_and_fails_closed(env):
     assert "JWT_SECRET" in message
 
 
-def test_development_env_allows_local_defaults(env):
-    env.setenv("APP_ENV", "development")
+def test_invalid_timezone_fails_at_settings_construction(env):
+    """Опечатка в TIMEZONE должна падать на старте, а не 500 в каждом запросе."""
+    env.setenv("TIMEZONE", "Europe/Moskow")
+
+    with pytest.raises(ValidationError, match="Unknown TIMEZONE"):
+        Settings()
+
+
+def test_timezone_is_validated_outside_production_too(env):
+    env.setenv("APP_ENV", "test")
+    env.setenv("TIMEZONE", "Not/AZone")
+
+    with pytest.raises(ValidationError, match="Unknown TIMEZONE"):
+        Settings()
+
+
+@pytest.mark.parametrize("environment", ["development", "test", "DEVELOPMENT"])
+def test_development_and_test_env_allow_local_defaults(env, environment):
+    env.setenv("APP_ENV", environment)
 
     settings = Settings()
     settings.validate_runtime()
 
+    assert settings.environment == environment
     assert settings.database_url.startswith("sqlite")
     assert settings.api_internal_token == DEV_API_INTERNAL_TOKEN
     assert settings.jwt_secret == DEV_JWT_SECRET
+
+
+@pytest.mark.parametrize(
+    "environment",
+    ["production", "prod", "staging", "Production", "typo", ""],
+)
+def test_any_other_environment_runs_production_guard(env, environment):
+    """Fail closed: всё, кроме development/test, — production."""
+    env.setenv("APP_ENV", environment)
+
+    with pytest.raises(RuntimeError, match="Invalid production configuration"):
+        Settings().validate_runtime()
 
 
 def test_production_env_rejects_sqlite(env):
@@ -104,6 +135,21 @@ def test_production_env_rejects_placeholder_tokens(env):
         Settings().validate_runtime()
 
 
+def test_production_env_rejects_whitespace_padded_tokens(env):
+    """Пробелы вокруг dev-токена не должны обходить production-guard."""
+    env.setenv("APP_ENV", "production")
+    env.setenv("DATABASE_URL", "postgresql+psycopg://user:pass@localhost:5432/db")
+    env.setenv("API_INTERNAL_TOKEN", f"  {DEV_API_INTERNAL_TOKEN}  ")
+    env.setenv("JWT_SECRET", f"\t{DEV_JWT_SECRET}\n")
+
+    with pytest.raises(RuntimeError) as error:
+        Settings().validate_runtime()
+
+    message = str(error.value)
+    assert "API_INTERNAL_TOKEN" in message
+    assert "JWT_SECRET" in message
+
+
 def test_production_env_accepts_secure_configuration(env):
     env.setenv("APP_ENV", "production")
     env.setenv("DATABASE_URL", "postgres://user:pass@localhost:5432/db")
@@ -116,6 +162,30 @@ def test_production_env_accepts_secure_configuration(env):
     assert settings.database_url == (
         "postgresql+psycopg://user:pass@localhost:5432/db"
     )
+
+
+@pytest.mark.parametrize(
+    "environment",
+    ["production", "prod", "staging", "Production", "typo", ""],
+)
+def test_any_non_dev_env_disables_api_docs(monkeypatch, environment):
+    import app.main as main_module
+
+    monkeypatch.setattr(main_module.settings, "environment", environment)
+    assert main_module.docs_urls() == {
+        "docs_url": None,
+        "redoc_url": None,
+        "openapi_url": None,
+    }
+
+
+@pytest.mark.parametrize("environment", ["development", "test"])
+def test_dev_env_enables_api_docs(monkeypatch, environment):
+    import app.main as main_module
+
+    monkeypatch.setattr(main_module.settings, "environment", environment)
+    assert main_module.docs_urls() == {}
+    assert main_module.app.docs_url == "/docs"
 
 
 def test_app_startup_invokes_production_guard(monkeypatch):

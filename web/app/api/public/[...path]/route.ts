@@ -1,0 +1,21 @@
+import type { NextRequest } from "next/server";
+import { proxyPublicRequest } from "@/lib/public-proxy";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function GET(
+  request: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+) {
+  const { path } = await context.params;
+  return proxyPublicRequest(request, path);
+}
+
+export async function POST(
+  request: NextRequest,
+  context: { params: Promise<{ path: string[] }> },
+) {
+  const { path } = await context.params;
+  return proxyPublicRequest(request, path);
+}

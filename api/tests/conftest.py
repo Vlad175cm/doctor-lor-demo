@@ -3,6 +3,11 @@ import os
 # Должно стоять до импорта app.*: Settings по умолчанию fail closed в production
 # и без APP_ENV=test импорт app.main упал бы на production-guard.
 os.environ["APP_ENV"] = "test"
+os.environ.pop("ENVIRONMENT", None)
+# Внешнее окружение не должно менять пояс клиники (смещения слотов)
+# и подключать тесты к чужой/рабочей БД.
+os.environ["TIMEZONE"] = "Europe/Moscow"
+os.environ["DATABASE_URL"] = "sqlite+pysqlite:///:memory:"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

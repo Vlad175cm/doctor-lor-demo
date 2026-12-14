@@ -13,19 +13,20 @@
 ## Global Constraints
 
 - Только демо. Реальные персональные данные пациентов не вводить; в seed и тестах — вымышленные ФИО и телефоны.
-- Vercel, Render и Neon — не российская инфраструктура. Для продакшена обязателен переезд в РФ; в демо это явно написано на gate-странице и в `docs/REVIEW.md`.
+- Vercel, Render и Neon — не российская инфраструктура. Для продакшена обязателен переезд в РФ; на публичной gate-странице только «Сайт в разработке», честное описание демо — в `docs/REVIEW.md`.
 - Пароль сайта: только `DEMO_PASSWORD` в env. В код, git, README и тесты не попадает.
 - Админ: username `lyzlov`, пароль только `DEMO_ADMIN_PASSWORD` в env; в БД хранится argon2-хеш. Для демо пароль совпадает с паролем сайта, для продакшена их нужно развести.
 - Уведомления: `NOTIFICATIONS_ENABLED=false`. Никаких реальных SMS, email, MAX, Telegram. Только записи в `notification_log` со статусом `mock_planned`/`mock_sent`.
-- Прайс: 24 позиции из `Прайс 14.09.2026.doc`, не менять цены. Онлайн-запись — только консультации; процедуры — через администратора/телефон.
-- График: пн–пт 10:00–19:00, сб 10:00–16:00, вс закрыто; обед 13:00–13:15; первичный приём 30 мин, повторный 20 мин; дети с 1 года; горизонт записи 1 месяц.
+- Прайс: 32 позиции (24 уникальных кода) из `Прайс 14.09.2026.doc`, не менять цены. Онлайн-запись — только консультации; процедуры — через администратора/телефон.
+- График: пн–пт 10:00–19:00, сб 10:00–16:00, вс закрыто; обед 13:00–13:15 (внутренняя сетка, на сайте не показываем); первичный приём 30 мин, повторный 20 мин; дети с 1 месяца; горизонт записи 1 месяц.
 - Часовой пояс — `Europe/Moscow`. Все даты в API — ISO 8601 с offset, в UI — `дд.мм.гггг`, время `ЧЧ:ММ`.
-- UI на русском. Заголовки и тексты — без медицинских обещаний; на страницах услуг — «Имеются противопоказания. Необходима консультация специалиста».
+- UI на русском. Заголовки и тексты — без медицинских обещаний; на страницах услуг — «Имеются противопоказания. Необходима консультация специалиста». На публичных страницах нет слов «демо», «не оферта», «тексты требуют проверки юристом»; только баннер «Сайт в разработке» и закрытый доступ.
 - Дизайн: бирюза `#00595f`, синий CTA `#2f6bff`, фон `#f4f6fb`, белые карточки, скругления 20–28 px, мягкие тени, крупная типографика. Шрифт `Onest` (локально, OFL).
 - Шапка: логотип слева, меню «Врач / Услуги / Запись / Информация / Контакты», кнопка «Записаться» справа; на мобиле — бургер и заметная кнопка.
-- Доступность: версия для слабовидящих (размер шрифта, контраст, интервалы, изображения, шрифт), клавиатурная навигация, alt, контраст ≥ 4.5:1.
+- Доступность: версия для слабовидящих (размер шрифта, контраст, интервалы, изображения, шрифт), клавиатурная навигация, alt, контраст ≥ 4.5:1. Рейтинги и отзывы Яндекса не показываем; только Яндекс.Карты. На главной одно фото врача — в нижнем блоке, не в hero.
 - Демо закрыто от индексации: `noindex, nofollow`, `robots.txt` disallow all, без Яндекс.Метрики.
 - Каждый task заканчивается зелёными тестами и коммитом. Секреты — только в `.env` (не коммитится) и env-панелях Vercel/Render.
+- **Деплой запрещён до локальной проверки пользователем.** Сначала локальный web+api, пользователь тестирует; только после фразы «всё супер, деплой на сервер» разрешены Vercel/Render/Neon и `--prod`.
 
 ## Review Focus
 
@@ -164,7 +165,7 @@ git init
 
 `.gitignore`: `node_modules/`, `.next/`, `.env`, `.env.local`, `__pycache__/`, `.venv/`, `*.pyc`, `.pytest_cache/`, `test-results/`, `playwright-report/`, `dist/`.
 
-`.env.example`: `DATABASE_URL`, `API_INTERNAL_TOKEN`, `JWT_SECRET`, `DEMO_PASSWORD`, `DEMO_SESSION_SECRET`, `DEMO_ADMIN_USERNAME=lyzlov`, `DEMO_ADMIN_PASSWORD`, `API_BASE_URL`, `NEXT_PUBLIC_SITE_URL`.
+`.env.example`: `APP_ENV`, `DATABASE_URL`, `API_INTERNAL_TOKEN`, `JWT_SECRET`, `DEMO_PASSWORD`, `DEMO_SESSION_SECRET`, `DEMO_ADMIN_USERNAME=lyzlov`, `DEMO_ADMIN_PASSWORD`, `API_BASE_URL`, `NEXT_PUBLIC_SITE_URL`. Локально `APP_ENV=development`, на Render `APP_ENV=production`.
 
 - [ ] **Step 2: Поднять локальный Postgres**
 
@@ -204,13 +205,13 @@ Run: `pytest tests/test_health.py -v` → FAIL (app отсутствует).
 
 `config.py` — `pydantic-settings`, `database_url`, `api_internal_token`, `jwt_secret`, `demo_admin_username`, `demo_admin_password`, `notifications_enabled=false`, `timezone="Europe/Moscow"`.
 `db.py` — `create_engine(settings.database_url, pool_pre_ping=True)`, `SessionLocal`, `Base`.
-`models.py` — поля из раздела «Данные» ниже; `Appointment` с `UniqueConstraint("doctor_id", "start_at")`, `public_id` UUID, `status` enum.
+`models.py` — поля из раздела «Данные» ниже; `Appointment` с partial unique index `(doctor_id, start_at) WHERE status <> 'cancelled'`, `public_id` UUID, `status` enum; `Service` с `slug` и `seed_managed`.
 `main.py` — FastAPI, `/health`, подключение роутеров позже.
 
 - [ ] **Step 3: Alembic и seed**
 
 `alembic revision --autogenerate -m "initial"`; `alembic upgrade head`.
-`python -m app.seed` — создаёт доктора, 24 услуги, расписание пн–сб, админа `lyzlov` с argon2-хешем из env, контент главной.
+`DEMO_ADMIN_PASSWORD=... python -m app.seed` — создаёт доктора, 32 позиции прайса (24 кода), расписание пн–сб, админа `lyzlov` с argon2-хешем из env, контент главной. Без `DEMO_ADMIN_PASSWORD` seed падает; фиксированного пароля в коде нет.
 
 - [ ] **Step 4: Проверить**
 
@@ -224,7 +225,7 @@ Commit: `feat(api): add models, migrations and seed`.
 | `AdminUser` | id, username unique, password_hash, role (`owner`/`admin`), is_active, created_at |
 | `Doctor` | id, full_name, slug, position, bio, education, experience, photo_url, is_active |
 | `ServiceCategory` | id, name, slug, sort_order |
-| `Service` | id, category_id, code, name, price, duration_min, is_bookable_online, is_active, sort_order |
+| `Service` | id, category_id, code, slug unique, name, price, duration_min, is_bookable_online, is_active, seed_managed, sort_order |
 | `ScheduleTemplate` | id, weekday 0–6, start_time, end_time, lunch_start, lunch_end, is_active |
 | `ScheduleException` | id, date, start_time, end_time, is_closed, reason |
 | `Appointment` | id, public_id, doctor_id, service_id, patient_name, patient_phone, patient_email, patient_type (`adult`/`child`), patient_birth_date, guardian_name, is_first_visit, start_at, end_at, status, source, created_at, updated_at |
@@ -313,7 +314,7 @@ Run: `pytest tests/test_booking.py -v` → FAIL.
 
 - [ ] **Step 2: Реализовать**
 
-Валидация: телефон `+7` + 10 цифр; ребёнок — дата рождения от 1 года; `is_first_visit` влияет на цену и длительность; слот проверяется через `generate_slots`; транзакция + `UniqueConstraint`; при `IntegrityError` → 409. `ConsentLog` для `pd` и `reminders`. `NotificationLog`: confirmation + reminder_24h + reminder_1h со статусом `mock_planned`, если `NOTIFICATIONS_ENABLED=false`; никаких сетевых вызовов.
+Валидация: телефон `+7` + 10 цифр; ребёнок — не младше 1 месяца; `is_first_visit` влияет на цену и длительность; слот проверяется через `generate_slots`; транзакция + partial unique index `(doctor_id, start_at) WHERE status <> 'cancelled'`; при `IntegrityError` → 409. Пересекающиеся старты (10:00 и 10:10) сериализуются блокировкой на день/врача; в демо — process-local lock, в проде — DB lock/advisory lock. `ConsentLog` для `pd` и `reminders`. `NotificationLog`: confirmation + reminder_24h + reminder_1h со статусом `mock_planned`, если `NOTIFICATIONS_ENABLED=false`; никаких сетевых вызовов.
 
 - [ ] **Step 3: Проверить**
 
@@ -448,12 +449,12 @@ Header: логотип, nav, CTA. Mobile: бургер, CTA видна. Footer: 
 
 - [ ] **Step 2: Главная**
 
-Hero с портретом врача, заголовок «ЛОР-клиника в Переславле-Залесском», подзаголовок, CTA «Записаться» и «Позвонить». Блоки: о клинике, врач, услуги/цены (6 популярных + ссылка), преимущества (стаж с 2003, собственная клиника с 2011, рейтинг 4,9), отзывы (ссылка на Яндекс), запись, контакты/карта-заглушка, юридическая информация.
+Hero без фото, текстовый: заголовок «ЛОР-клиника в Переславле-Залесском», подзаголовок, CTA «Записаться» и «Позвонить», факты (стаж с 2003, клиника с 2011, дети с 1 месяца). Блоки: о клинике, врач с единственным фото, услуги/цены (6 популярных + ссылка), преимущества, запись, контакты/Яндекс.Карты, юридическая информация. Рейтинги и отзывы Яндекса не показываем.
 
 - [ ] **Step 3: Врач, услуги, контакты, информация**
 
 `/vrach`: фото, факты (ЯГМА 2003, ординатура 2003–2005, Переславская ЦРБ 2005–2012, клиника с 2011), специализация, часы, CTA. Не выдумывать сертификаты; если данных нет — блок «Документы об образовании и аккредитации уточняются».
-`/uslugi`: 24 услуги, группы, цены, поиск/фильтр, кнопка «Записаться» для консультаций, «Уточнить по телефону» для процедур.
+`/uslugi`: 32 позиции (24 кода), группы, цены, поиск/фильтр, кнопка «Записаться» для консультаций, «Уточнить по телефону» для процедур.
 `/kontakty`: адрес, телефоны, email, режим, карта-ссылка на Яндекс, маршрут.
 `/informaciya`: хаб с обязательными сведениями; отдельные страницы политики, согласия, договора, правил, лицензии, надзора, страховых, вакансий, стандартов.
 
@@ -463,7 +464,7 @@ Hero с портретом врача, заголовок «ЛОР-клиник�
 
 - [ ] **Step 5: Проверить**
 
-Run: `npm run build` → OK; Playwright: главная содержит «Записаться», страница врача — «ЯГМА», услуги — 24 позиции, контакты — телефон, `noindex` в meta.
+Run: `npm run build` → OK; Playwright: главная содержит «Записаться», страница врача — «ЯГМА», услуги — 32 позиции, контакты — телефон, `noindex` в meta.
 Commit: `feat(web): add public pages and accessibility panel`.
 
 ---
@@ -563,6 +564,8 @@ Commit: `fix: harden gate, headers and accessibility`.
 
 ## Task 12: Деплой и передача
 
+> **СТОП-ГЕЙТ:** не выполнять шаги 2–3 (GitHub push, Render, Vercel) до локальной проверки пользователем и его явной фразы «всё супер, деплой на сервер». Шаг 1 (локальный запуск) и шаг 4 (документация) можно делать до деплоя.
+
 **Files:**
 - Create: `render.yaml`, `docs/ARCHITECTURE.md`, `docs/API.md`, `docs/DEPLOY.md`, `docs/REVIEW.md`
 - Create: `.github/workflows/ci.yml`
@@ -570,7 +573,7 @@ Commit: `fix: harden gate, headers and accessibility`.
 
 **Interfaces:**
 - Vercel: root `web`, env `DEMO_PASSWORD`, `DEMO_SESSION_SECRET`, `API_BASE_URL`, `API_INTERNAL_TOKEN`, `NEXT_PUBLIC_SITE_URL`.
-- Render: root `api`, env `DATABASE_URL`, `API_INTERNAL_TOKEN`, `JWT_SECRET`, `DEMO_ADMIN_USERNAME`, `DEMO_ADMIN_PASSWORD`, `NOTIFICATIONS_ENABLED=false`, `PYTHON_VERSION=3.12`.
+- Render: root `api`, env `APP_ENV=production`, `DATABASE_URL`, `API_INTERNAL_TOKEN`, `JWT_SECRET`, `DEMO_ADMIN_USERNAME`, `DEMO_ADMIN_PASSWORD` (для seed), `NOTIFICATIONS_ENABLED=false`, `PYTHON_VERSION=3.12`.
 - Neon: Postgres, pooled connection string.
 
 - [ ] **Step 1: Локальная проверка**
@@ -618,10 +621,11 @@ Commit: `docs: add deployment and review guide`.
 
 | # | Допущение | Если не так |
 |---|---|---|
-| 1 | Онлайн-запись только на консультации; процедуры — через администратора | Добавить длительности и правила для 24 услуг, расширить UI и API |
+| 1 | Онлайн-запись только на консультации; процедуры — через администратора | Добавить длительности и правила для 32 позиций, расширить UI и API |
 | 2 | Буфер между приёмами 0 минут; шаг сетки 10 минут | Изменить `generate_slots` и тесты |
 | 3 | Отсечка записи — 2 часа до приёма | Изменить конфиг и тесты |
 | 4 | Пароль сайта и админа совпадают для демо | Развести пароли и сменить оба |
+| 4a | Seed — источник демо-данных; он деактивирует только `seed_managed` услуги, созданные им самим | Админские услуги не трогаются; при необходимости добавить `seed_managed` в CRUD |
 | 5 | Данные врача ограничены фактами из опросника; аккредитация «уточняется» | Добавить точные данные и сертификаты |
 | 6 | Фото клиники нет; используем портрет, логотип и абстрактную графику | Добавить фото и пересобрать блоки |
 | 7 | Neon/Render будут созданы; локально — Docker Postgres | До создания аккаунтов работаем локально |

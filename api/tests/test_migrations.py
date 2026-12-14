@@ -1,0 +1,343 @@
+"""Реальный прогон миграций Alembic на файловой SQLite.
+
+`create_all` не ловит ошибки batch-миграций: на заполненной SQLite
+`batch_alter_table` пересоздаёт таблицу и копирует только уже существующие
+колонки. Поэтому здесь поднимаем 0001, вставляем данные, затем 0002 и
+проверяем значения, NOT NULL и уникальность даты исключения.
+"""
+
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+from sqlalchemy.exc import IntegrityError
+
+import app.config as config_module
+
+API_DIR = Path(__file__).resolve().parents[1]
+
+
+def _alembic_config(database_url: str) -> Config:
+    config = Config(str(API_DIR / "alembic.ini"))
+    # Не зависим от cwd: pytest можно запускать и из корня, и из api/.
+    config.set_main_option("script_location", str(API_DIR / "alembic"))
+    config.set_main_option("prepend_sys_path", str(API_DIR))
+    # Явный разделитель убирает DeprecationWarning Alembic про legacy split.
+    config.set_main_option("path_separator", "os")
+    # env.py переопределяет URL из app.config.settings; выставляем и здесь,
+    # чтобы конфиг был самодостаточным для ручного запуска.
+    config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+    return config
+
+
+@pytest.fixture()
+def migrated_db(tmp_path, monkeypatch):
+    db_path = tmp_path / "migration.db"
+    database_url = f"sqlite+pysqlite:///{db_path}"
+
+    # Настоящий файл, а не in-memory: batch-миграция должна видеть данные
+    # в отдельном соединении между шагами.
+    # Патчим текущий объект из app.config: тест конфигурации может
+    # перезагрузить модуль, и env.py должен увидеть именно этот URL.
+    monkeypatch.setattr(config_module.settings, "database_url", database_url)
+    monkeypatch.setenv("DATABASE_URL", database_url)
+
+    config = _alembic_config(database_url)
+    command.upgrade(config, "0001")
+
+    engine = sa.create_engine(database_url)
+    try:
+        yield db_path, config, engine
+    finally:
+        engine.dispose()
+
+
+def _seed_0001(engine: sa.Engine) -> None:
+    with engine.begin() as connection:
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO doctors (id, full_name, slug, position, is_active)
+                VALUES (1, 'Тест Врач', 'test-doctor', 'ЛОР', 1)
+                """
+            )
+        )
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO service_categories (id, name, slug, sort_order)
+                VALUES (1, 'Консультации', 'test-category', 0)
+                """
+            )
+        )
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO services (
+                    id, category_id, slug, code, name, price, duration_min,
+                    is_bookable_online, is_active, seed_managed, sort_order
+                ) VALUES (1, 1, 'test-service', 'TEST.001', 'Консультация',
+                          1500.00, 30, 1, 1, 1, 0)
+                """
+            )
+        )
+        # service_id=999: услуга отсутствует, fallback миграции должен дать 0.
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO appointments (
+                    id, public_id, doctor_id, service_id, patient_name,
+                    patient_phone, patient_type, is_first_visit, start_at,
+                    end_at, status, source, created_at, updated_at
+                ) VALUES
+                    (1, '11111111111111111111111111111111', 1, 1, 'Пациент',
+                     '+79000000000', 'adult', 1, '2026-12-20 10:00:00',
+                     '2026-12-20 10:30:00', 'confirmed', 'online',
+                     '2026-12-13 10:00:00', '2026-12-13 10:00:00'),
+                    (2, '22222222222222222222222222222222', 1, 999, 'Пациент',
+                     '+79000000001', 'adult', 1, '2026-12-20 12:00:00',
+                     '2026-12-20 12:30:00', 'confirmed', 'online',
+                     '2026-12-13 10:00:00', '2026-12-13 10:00:00')
+                """
+            )
+        )
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO consent_logs (
+                    id, appointment_id, consent_type, document_version,
+                    accepted_at
+                ) VALUES
+                    (1, 1, 'pd', 'v1', '2026-12-13 10:00:00'),
+                    (2, 1, 'reminders', 'v1', '2026-12-13 10:00:00')
+                """
+            )
+        )
+        # Дубликат даты: 0002 должна оставить закрытую строку (id=1).
+        # На второй дате закрытая строка имеет больший id: survivor — id=5,
+        # потому что закрытый день важнее открытого.
+        connection.execute(
+            sa.text(
+                """
+                INSERT INTO schedule_exceptions (id, date, is_closed, reason)
+                VALUES
+                    (1, '2026-12-25', 1, 'дубликат, остаётся'),
+                    (2, '2026-12-25', 0, 'дубликат, удаляется'),
+                    (3, '2026-12-26', 1, 'уникальная дата'),
+                    (4, '2026-12-27', 0, 'открытый дубликат, удаляется'),
+                    (5, '2026-12-27', 1, 'закрытый дубликат, остаётся')
+                """
+            )
+        )
+
+
+def _insert_appointment(
+    connection: sa.Connection,
+    *,
+    appointment_id: int,
+    public_id: str,
+    status: str,
+    start_at: str,
+    end_at: str,
+) -> None:
+    connection.execute(
+        sa.text(
+            """
+            INSERT INTO appointments (
+                id, public_id, doctor_id, service_id, patient_name,
+                patient_phone, patient_type, is_first_visit, start_at,
+                end_at, status, source, created_at, updated_at,
+                price_at_booking, duration_min_at_booking
+            ) VALUES (
+                :appointment_id, :public_id, 1, 1, 'Пациент',
+                '+79000000000', 'adult', 1, :start_at, :end_at, :status,
+                'online', '2029-12-01 10:00:00', '2029-12-01 10:00:00',
+                1500.00, 30
+            )
+            """
+        ),
+        {
+            "appointment_id": appointment_id,
+            "public_id": public_id,
+            "status": status,
+            "start_at": start_at,
+            "end_at": end_at,
+        },
+    )
+
+
+def test_0002_upgrades_populated_sqlite(migrated_db):
+    _, config, engine = migrated_db
+    _seed_0001(engine)
+
+    command.upgrade(config, "0002")
+
+    inspector = sa.inspect(engine)
+    appointment_columns = {
+        column["name"]: column for column in inspector.get_columns("appointments")
+    }
+    consent_columns = {
+        column["name"]: column for column in inspector.get_columns("consent_logs")
+    }
+    assert appointment_columns["price_at_booking"]["nullable"] is False
+    assert appointment_columns["duration_min_at_booking"]["nullable"] is False
+    assert consent_columns["granted"]["nullable"] is False
+
+    unique_constraints = {
+        constraint["name"]
+        for constraint in inspector.get_unique_constraints("schedule_exceptions")
+    }
+    assert "uq_schedule_exceptions_date" in unique_constraints
+
+    metadata = sa.MetaData()
+    appointments = sa.Table("appointments", metadata, autoload_with=engine)
+    consent_logs = sa.Table("consent_logs", metadata, autoload_with=engine)
+    schedule_exceptions = sa.Table(
+        "schedule_exceptions", metadata, autoload_with=engine
+    )
+
+    with engine.connect() as connection:
+        rows = connection.execute(
+            sa.select(appointments).order_by(appointments.c.id)
+        ).mappings().all()
+        consents = connection.execute(
+            sa.select(consent_logs).order_by(consent_logs.c.id)
+        ).mappings().all()
+        exceptions = connection.execute(
+            sa.select(schedule_exceptions.c.id, schedule_exceptions.c.date)
+            .order_by(schedule_exceptions.c.id)
+        ).all()
+
+    assert rows[0]["price_at_booking"] == Decimal("1500.00")
+    assert rows[0]["duration_min_at_booking"] == 30
+    # Услуга не найдена — старые записи не должны падать на NOT NULL.
+    assert rows[1]["price_at_booking"] == Decimal("0.00")
+    assert rows[1]["duration_min_at_booking"] == 0
+
+    # Раньше строка означала согласие: существующие строки получили True.
+    assert [row["granted"] for row in consents] == [True, True]
+
+    # Дубликаты дат удалены: закрытая строка важнее открытой, иначе min(id).
+    assert exceptions == [
+        (1, date(2026, 12, 25)),
+        (3, date(2026, 12, 26)),
+        (5, date(2026, 12, 27)),
+    ]
+
+    with pytest.raises(IntegrityError):
+        with engine.begin() as connection:
+            connection.execute(
+                sa.insert(schedule_exceptions).values(
+                    id=6, date=date(2026, 12, 25), is_closed=False
+                )
+            )
+
+
+def test_alembic_check_is_clean_after_0002(migrated_db):
+    """`alembic check`: модели и миграции совпадают после upgrade."""
+    _, config, engine = migrated_db
+    _seed_0001(engine)
+
+    command.upgrade(config, "0002")
+
+    command.check(config)
+
+
+def test_0002_keeps_partial_unique_index_on_appointments(migrated_db):
+    """0002 пересобирает appointments, но partial unique index должен выжить."""
+    _, config, engine = migrated_db
+    _seed_0001(engine)
+
+    command.upgrade(config, "0002")
+
+    inspector = sa.inspect(engine)
+    indexes = {
+        index["name"]: index for index in inspector.get_indexes("appointments")
+    }
+    partial = indexes["uq_appointments_doctor_start_active"]
+    assert partial["column_names"] == ["doctor_id", "start_at"]
+    assert partial["unique"]
+    predicate = partial["dialect_options"]["sqlite_where"]
+    assert str(predicate) == "status <> 'cancelled'"
+
+    # Отменённая запись слот не держит: подтверждённая на тот же старт
+    # вставляется, а вторая подтверждённая — уже нет.
+    start_at = "2030-01-15 10:00:00"
+    end_at = "2030-01-15 10:30:00"
+    with engine.begin() as connection:
+        _insert_appointment(
+            connection,
+            appointment_id=10,
+            public_id="a" * 32,
+            status="cancelled",
+            start_at=start_at,
+            end_at=end_at,
+        )
+        _insert_appointment(
+            connection,
+            appointment_id=11,
+            public_id="b" * 32,
+            status="confirmed",
+            start_at=start_at,
+            end_at=end_at,
+        )
+
+    with pytest.raises(IntegrityError):
+        with engine.begin() as connection:
+            _insert_appointment(
+                connection,
+                appointment_id=12,
+                public_id="c" * 32,
+                status="confirmed",
+                start_at=start_at,
+                end_at=end_at,
+            )
+
+
+def test_0002_downgrade_removes_columns_and_constraint(migrated_db):
+    """downgrade до 0001 убирает новые колонки и unique, re-upgrade работает."""
+    _, config, engine = migrated_db
+    _seed_0001(engine)
+
+    command.upgrade(config, "0002")
+    command.downgrade(config, "0001")
+
+    inspector = sa.inspect(engine)
+    appointment_columns = {
+        column["name"] for column in inspector.get_columns("appointments")
+    }
+    consent_columns = {
+        column["name"] for column in inspector.get_columns("consent_logs")
+    }
+    schedule_constraints = {
+        constraint["name"]
+        for constraint in inspector.get_unique_constraints("schedule_exceptions")
+    }
+    assert "price_at_booking" not in appointment_columns
+    assert "duration_min_at_booking" not in appointment_columns
+    assert "granted" not in consent_columns
+    assert "uq_schedule_exceptions_date" not in schedule_constraints
+
+    command.upgrade(config, "0002")
+
+    inspector = sa.inspect(engine)
+    appointment_columns = {
+        column["name"] for column in inspector.get_columns("appointments")
+    }
+    consent_columns = {
+        column["name"] for column in inspector.get_columns("consent_logs")
+    }
+    schedule_constraints = {
+        constraint["name"]
+        for constraint in inspector.get_unique_constraints("schedule_exceptions")
+    }
+    assert "price_at_booking" in appointment_columns
+    assert "duration_min_at_booking" in appointment_columns
+    assert "granted" in consent_columns
+    assert "uq_schedule_exceptions_date" in schedule_constraints

@@ -2,6 +2,161 @@
 
 ## 2026-12
 
+### 2026-12-14 — T-029 — Документация и очистка базы
+
+Что: написаны CODE_GUIDE, ADMIN_GUIDE, DATABASE, обновлён DEPLOY/README; локальная база очищена от тестовых записей, `ivanova`, исключений и аудита, оставлен `lyzlov`; бэкап в `/tmp/opencode`.
+Зачем: передать проект ИТ-специалисту и владельцу, подготовить деплой.
+Файлы: `docs/CODE_GUIDE.md`, `docs/ADMIN_GUIDE.md`, `docs/DATABASE.md`, `docs/DEPLOY.md`, `README.md`, `render.yaml`.
+Проверка: локальная БД — 0 записей, 1 пользователь `lyzlov`, 32 услуги; API health ok.
+
+
+### 2026-12-14 — T-028 — Убран баннер «Сайт в разработке»
+
+Что: удалён `DevBanner` из root layout; gate h1 заменён на «Вход на сайт»; фраза «Сайт в разработке» больше не появляется в публичном UI.
+Зачем: пользователь просит убрать баннер сверху страниц и админки.
+Файлы: `web/app/layout.tsx`, `web/app/gate/page.tsx`, `web/components/dev-banner.tsx` (удалён), `web/tests/gate.spec.ts`, `web/tests/public.spec.ts`.
+Проверка: typecheck/lint/build; 119 unit; gate+public E2E 27 passed; `grep` по HTML gate → 0.
+
+
+### 2026-12-14 — T-027 — Редактирование и удаление администраторов
+
+Что: owner-only `PATCH`/`DELETE /admin/users/{id}`; в админке — «Изменить» (логин, новый пароль, роль, активность) и «Удалить» с подтверждением; защита от удаления себя/последнего owner, пароль только хешем, аудит.
+Зачем: владелец должен управлять доступами без правки БД.
+Файлы: `api/app/routers/admin.py`, `api/app/admin_schemas.py`, `api/tests/test_admin.py`, `web/app/admin/(panel)/users-client.tsx`, `web/lib/admin-types.ts`, `web/tests/admin.spec.ts`.
+Проверка: API 193 passed; web 119 unit; admin E2E 26 passed; live create→edit→login→delete.
+
+
+### 2026-12-14 — T-025 — 24-часовое время в админке
+
+Что: нативные `type=time` заменены на `TimeInput` с `ЧЧ:ММ`; шаблон недели, календарь и перенос записей больше не показывают AM/PM.
+Зачем: русский 24-часовой формат по требованию пользователя.
+Файлы: `web/components/admin/time-input.tsx`, `app/admin/(panel)/schedule-client.tsx`, `calendar-client.tsx`, `appointments-client.tsx`, `tests/admin.spec.ts`.
+Проверка: admin E2E `schedule time fields` → 1 passed; inputs type=text, placeholder `ЧЧ:ММ`, no AM/PM.
+
+### 2026-12-14 — T-026 — Все записи по умолчанию
+
+Что: страница «Записи» без фильтра показывает все записи, а не только сегодня; тестовые записи пользователя видны.
+Зачем: пользователь не находил записи на 15 и 18 декабря.
+Файлы: `app/admin/(panel)/appointments/page.tsx`, `appointments-client.tsx`.
+Проверка: dashboard upcoming=2; API `/admin/appointments` возвращает обе записи.
+
+
+### 2026-12-14 — T-021 — Админ-панель и секретный вход
+
+Что: админка с login, прокси, dashboard, календарём, записями, расписанием, услугами, контентом, уведомлениями, пользователями и аудитом; `/admin` → 404, вход только по `ADMIN_ENTRY_PATH`; JWT в HttpOnly cookie, внутренний токен, rate limit, audit.
+Зачем: скрытое управление записями и контентом без публичной ссылки.
+Файлы: `web/app/admin/`, `web/app/api/admin/`, `web/lib/admin*.ts`, `web/components/admin/`, `web/proxy.ts`, `web/tests/admin.spec.ts`.
+Проверка: 39 admin/gate/a11y E2E, 112 unit, build; локальный вход `lyzlov` и реальная запись через API.
+
+### 2026-12-14 — T-024 — Публичные страницы читают API
+
+Что: главная, `/uslugi`, `/kontakty` берут контент и услуги из `/public/content` и `/public/services` с static fallback; правки админки и цены видны на сайте.
+Зачем: админка реально управляет контентом и прайсом.
+Файлы: `web/lib/public-data.ts`, `web/app/(site)/page.tsx`, `web/app/(site)/uslugi/page.tsx`, `web/app/(site)/kontakty/page.tsx`, `web/components/services-catalog.tsx`, `web/lib/api.ts`, `web/next.config.ts`.
+Проверка: 109 unit, build, edit→public E2E.
+
+
+### 2026-12-14 — T-021 — Секретный вход в админку
+
+Что: админка перенесена за `ADMIN_ENTRY_PATH` из серверного env; прямой `/admin` и `/admin/*` отдают 404, секретный путь переписывается в `/admin` с сохранением query и внутренней HMAC-меткой; login/logout/nav/redirects используют секретную базу; публичные шапка, подвал, карта сайта и поиск ссылок на админку не содержат.
+Зачем: обычный посетитель не должен находить панель, при этом URL-секрет не заменяет пароль и JWT.
+Файлы: `web/proxy.ts`, `web/lib/admin-path.ts`, `web/lib/admin.ts`, `web/lib/admin-client.ts`, `web/components/admin/admin-shell.tsx`, `web/app/admin/`, `web/.env.example`, `web/tests/admin.spec.ts`, `web/tests/gate.spec.ts`.
+Проверка: typecheck/lint/build; `npx playwright test tests/admin.spec.ts tests/gate.spec.ts` → 23 passed; full Playwright → 69 passed, 2 skipped, 1 flaky a11y-тест прошёл при повторе.
+
+### 2026-12-14 — T-024 — Публичные страницы читают API
+
+Что: главная, `/uslugi` и `/kontakty` берут контент и услуги из `/public/content` и `/public/services` с static fallback; правки админки и цены теперь видны на сайте.
+Зачем: админка должна реально управлять контентом и прайсом, а не писать в мёртвую таблицу.
+Файлы: `web/lib/public-data.ts`, `web/app/(site)/page.tsx`, `web/app/(site)/uslugi/page.tsx`, `web/app/(site)/kontakty/page.tsx`, `web/components/services-catalog.tsx`, `web/lib/api.ts`, `web/next.config.ts`.
+Проверка: 109 unit, build, `playwright.public-data.config.ts` → 2 passed.
+
+
+### 2026-12-14 — T-020 — Онлайн-форма записи
+
+Что: реальная `/zapis` вместо заглушки: взрослый/ребёнок, первичный/повторный, даты на 30 дней без воскресений, слоты из API, данные, согласия, подтверждение; server-side прокси `/api/public/*` с внутренним токеном; 409/422/503.
+Зачем: дать пациентам онлайн-запись, а не только телефон.
+Файлы: `web/app/(site)/zapis/page.tsx`, `web/components/booking-form.tsx`, `web/app/api/public/[...path]/route.ts`, `web/lib/booking.ts`, `web/tests/booking.spec.ts`.
+Проверка: typecheck/lint/build; 57 unit; `npx playwright test tests/booking.spec.ts` → 6 passed; API create/cancel вручную.
+
+
+### 2026-12-13 — T-022 — Адрес без помещения
+
+Что: публичный адрес и API seed переведены на «ул. Ростовская, 6» без «помещение 7».
+Зачем: требование пользователя; публичный сайт должен показывать короткий адрес.
+Файлы: `web/lib/content.ts`, `web/app/(site)/kontakty/page.tsx`, `api/app/seed.py`, `docs/plans/2026-12-13-doctor-lor-questions.md`.
+Проверка: `grep -R "помещ" web api` → пусто; web typecheck/unit/build; API 162 passed.
+
+
+### 2026-12-13 — T-019 — «Кабинет», ЯГМА 1997–2003, стаж 24 года
+
+Что: публичный сайт и API seed переведены с «клиники» на «кабинет»; образование ЯГМА 1997–2003; стаж 24 года; на главной добавлен отдельный блок «Врач принимает взрослых и детей с первого месяца жизни»; в hero статы «Стаж 24 года / Кабинет с 2011 / Прайс 32 позиции».
+Зачем: соответствовать фактическому позиционированию и формулировкам пользователя.
+Файлы: `web/app/`, `web/components/`, `web/lib/content.ts`, `api/app/seed.py`, `api/tests/test_admin.py`.
+Проверка: `npm run typecheck` → 0; `npm run test:unit` → 37 passed; `npm run build` → 0; Playwright → 29 passed; `APP_ENV=test pytest api/tests -q` → 162 passed.
+
+### 2026-12-13 — T-016 — Контент и дизайн по фидбеку
+
+Что: убраны демо-дисклеймеры, рейтинги/отзывы Яндекса, обед, «24 кода»; дети переведены на «с 1 месяца»; на главной одно фото ниже hero; страница услуг получила тёмно-бирюзовый hero и стеклянную панель фильтра без карточек 4/4/24.
+Зачем: сайт должен выглядеть как рабочий, а не как демо, и соответствовать фактическому приёму детей.
+Файлы: `web/app/`, `web/components/`, `web/lib/content.ts`, `web/tests/`.
+Проверка: `npm run test:unit` → 37 passed; `npm run typecheck` → 0; `npm run build` → 0; SSR-смоук: на главной одно фото, на `/uslugi` 32 карточки и нет запрещённых строк.
+
+### 2026-12-13 — T-018 — API: миграция 0002 и возраст 1 месяц
+
+Что: миграция 0002 безопасно обновляет заполненную SQLite, сохраняет closed-исключения и partial unique index; добавлены downgrade-тест и проверка индекса; возраст ребёнка — 1 календарный месяц.
+Зачем: закрыть ревью и привести правило приёма к фактическому.
+Файлы: `api/alembic/versions/0002_consent_granted_price_snapshot.py`, `api/app/routers/public.py`, `api/tests/test_migrations.py`, `api/tests/test_booking.py`, `api/app/config.py`.
+Проверка: `APP_ENV=test pytest api/tests -q` → 129 passed; migration tests → 4 passed.
+
+### 2026-12-13 — T-015 — Удалён literal пароля из документации
+
+Что: из `docs/CHANGELOG.md` убрано упоминание реального демо-пароля; проверено, что literal не коммитился и не уходил в push.
+Зачем: правило «пароль только в env»; иначе при будущем push пароль попал бы в историю.
+Файлы: `docs/CHANGELOG.md`, `docs/DECISIONS.md`.
+Проверка: `grep -R` по репозиторию без `.env` → пусто; `git log --all -S` → пусто.
+
+### 2026-12-13 — T-012 — Web Task 7–8: фиксы после ревью
+
+Что: API-backed rate limit gate с trusted IP и fail-closed, контраст AA, локальный Onest, сурдолог без онлайн-CTA, client-safe модуль цен, усиленные тесты, aria/focus, проверка секретов.
+Зачем: закрыть замечания ревью до локальной проверки.
+Файлы: `web/`.
+Проверка: `npm run test:unit` → 21 passed; `npm run typecheck` → 0; `npm run build` → 0; Playwright → 22 passed (отчёт implementer); axe color-contrast → 0 violations.
+
+### 2026-12-13 — T-014 — Деплой заблокирован до локальной проверки
+
+Что: зафиксировано правило: сначала локальный запуск web+api, пользователь тестирует; Vercel/Render/Neon не трогаем до явной фразы «всё супер, деплой на сервер».
+Зачем: не фиксировать сырую версию в облаке и не тратить ресурсы до ручной проверки.
+Файлы: `docs/DECISIONS.md`, `docs/TASKS.md`, `docs/plans/2026-12-13-doctor-lor-demo.md`, `docs/PROJECT.md`.
+Проверка: `grep -n "деплой на сервер" docs/DECISIONS.md docs/TASKS.md` → правило на месте.
+
+### 2026-12-13 — T-013 — API Task 3–4: слоты и запись
+
+Что: движок слотов (обед, исключения, cutoff/горизонт, 10-мин шаг, пересечения), публичный API записи, согласия, mock-журнал уведомлений, внутренний токен, 47 новых тестов.
+Зачем: получить рабочий сценарий онлайн-записи до админки и UI.
+Файлы: `api/app/slots.py`, `api/app/deps.py`, `api/app/notifications.py`, `api/app/schemas.py`, `api/app/routers/public.py`, `api/app/main.py`, `api/tests/test_slots.py`, `api/tests/test_booking.py`, `Makefile`.
+Проверка: `APP_ENV=test pytest api/tests -q` → `68 passed`.
+
+### 2026-12-13 — T-012 — Web Task 7–8: Next.js, gate и публичные страницы
+
+Что: создан Next.js 16 + React 19 + Tailwind 4, дизайн-токены, серверный gate с HMAC-cookie, 32 услуги, главная/врач/услуги/контакты/информация/поиск/карта сайта, панель для слабовидящих, noindex.
+Зачем: получить публичную часть демо и закрыть её паролем до передачи ИТ-специалисту.
+Файлы: `web/`.
+Проверка: `npm run typecheck` → 0; `npm run build` → 0; Playwright → 18 passed (по отчёту implementer); проверка на реальный пароль в `web/` → пусто.
+
+### 2026-12-13 — T-010 — API Task 1–2 одобрен после трёх ревью
+
+Что: каркас FastAPI, 12 моделей, Alembic, идемпотентный seed (32 позиции / 24 кода), fail-closed конфиг, partial unique index, `Service.slug`/`seed_managed`, health-check и 21 тест.
+Зачем: получить надёжную основу для записи, админки и деплоя.
+Файлы: `api/`, `Makefile`, `README.md`, `.env.example`, `docker-compose.yml`, `.gitignore`.
+Проверка: `APP_ENV=test pytest api/tests -q` → `21 passed`; ревьюер → `VERDICT: APPROVE`.
+
+### 2026-12-13 — T-005 — Настроены Vercel/Neon и создан проект Neon
+
+Что: авторизованы Vercel CLI (`vlad175cm`) и Neon CLI (`vlad175cm@proton.me`); создан Neon-проект `doctor-lor-demo` (Postgres 16, `aws-eu-central-1`, ID `curly-credit-89750183`); строка подключения сохранена только в локальный `.env`.
+Зачем: подготовить инфраструктуру для демо-деплоя Vercel + Render + Neon.
+Файлы: `.env` (не в git), `.neon`, `docs/PROJECT.md`, `docs/TASKS.md`.
+Проверка: `npx neonctl me` → `vlad175cm`; `npx neonctl projects list` → `doctor-lor-demo`; `npx vercel whoami` → `vlad175cm`.
+
 ### 2026-12-13 — T-004 — Написан план демо-версии
 
 Что: зафиксированы ответы по демо, выбрана схема Vercel + Render + Neon, написан план из 12 задач с тестами, безопасностью, деплоем и передачей ИТ-специалисту.

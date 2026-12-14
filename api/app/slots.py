@@ -2,7 +2,8 @@
 
 Чистые функции без обращения к БД: вызывающий код сам решает, какие
 шаблоны, исключения и записи передать. Все возвращаемые значения —
-aware-datetime в ``Europe/Moscow``.
+aware-datetime в часовом поясе из ``settings.timezone`` (по умолчанию
+``Europe/Moscow``).
 
 Правила демо (см. docs/plans/2026-12-13-doctor-lor-demo.md, Task 3):
 - сетка 10 минут, длительность берётся из услуги;
@@ -20,10 +21,19 @@ from __future__ import annotations
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
+from .config import settings
 from .models import Appointment, AppointmentStatus, ScheduleException, ScheduleTemplate, Service
 
-MOSCOW_TZ = ZoneInfo("Europe/Moscow")
 UTC = timezone.utc
+
+
+def local_timezone() -> ZoneInfo:
+    """Часовой пояс клиники из ``settings.timezone`` (по умолчанию Москва).
+
+    Читаем настройку при каждом вызове, а не один раз при импорте: тесты
+    и админка могут менять пояс без перезапуска процесса.
+    """
+    return ZoneInfo(settings.timezone)
 
 SLOT_STEP = timedelta(minutes=10)
 BOOKING_CUTOFF = timedelta(hours=2)
@@ -42,8 +52,23 @@ def to_utc(value: datetime) -> datetime:
 
 
 def to_moscow(value: datetime) -> datetime:
-    """Приводит datetime к aware Europe/Moscow; naive считается UTC."""
-    return to_utc(value).astimezone(MOSCOW_TZ)
+    """Приводит datetime к поясу клиники; naive считается UTC.
+
+    Имя оставлено ради обратной совместимости: фактический пояс берётся
+    из ``settings.timezone``, по умолчанию Europe/Moscow.
+    """
+    return to_utc(value).astimezone(local_timezone())
+
+
+def is_within_booking_window(value: datetime, now: datetime) -> bool:
+    """Попадает ли старт в окно записи: не раньше 2 часов и не дальше 30 дней.
+
+    Сравниваются абсолютные моменты, поэтому пояс ``value`` и ``now``
+    может быть любым aware-поясом.
+    """
+    start = to_utc(value)
+    current = to_utc(now)
+    return current + BOOKING_CUTOFF <= start <= current + BOOKING_HORIZON
 
 
 def _is_cancelled(appointment: Appointment) -> bool:
@@ -103,9 +128,9 @@ def generate_slots(
     appointments: list[Appointment],
     now: datetime,
 ) -> list[datetime]:
-    """Возвращает начала доступных слотов в Europe/Moscow.
+    """Возвращает начала доступных слотов в часовом поясе клиники.
 
-    :param date: локальная дата в Москве.
+    :param date: локальная дата в часовом поясе клиники.
     :param service: услуга, из которой берётся ``duration_min``.
     :param template: недельные шаблоны (можно все строки таблицы).
     :param exceptions: исключения расписания (можно все строки таблицы).
@@ -116,7 +141,8 @@ def generate_slots(
         (
             item
             for item in template
-            if item.is_active and item.weekday == date.weekday()
+            # None у транзиентного объекта означает дефолт модели (True).
+            if item.is_active is not False and item.weekday == date.weekday()
         ),
         None,
     )
@@ -132,21 +158,23 @@ def generate_slots(
     if hours is None:
         return []
 
-    duration = timedelta(minutes=service.duration_min)
+    duration_minutes = service.duration_min if service.duration_min is not None else 30
+    duration = timedelta(minutes=duration_minutes)
     if duration <= timedelta(0):
         return []
 
     open_time, close_time = hours
     lunch_start_time, lunch_end_time = _lunch(day_template)
 
-    now_moscow = to_moscow(now)
-    earliest = now_moscow + BOOKING_CUTOFF
-    latest = now_moscow + BOOKING_HORIZON
+    tz = local_timezone()
+    now_local = to_moscow(now)
+    earliest = now_local + BOOKING_CUTOFF
+    latest = now_local + BOOKING_HORIZON
 
-    day_open = datetime.combine(date, open_time, tzinfo=MOSCOW_TZ)
-    day_close = datetime.combine(date, close_time, tzinfo=MOSCOW_TZ)
-    lunch_start = datetime.combine(date, lunch_start_time, tzinfo=MOSCOW_TZ)
-    lunch_end = datetime.combine(date, lunch_end_time, tzinfo=MOSCOW_TZ)
+    day_open = datetime.combine(date, open_time, tzinfo=tz)
+    day_close = datetime.combine(date, close_time, tzinfo=tz)
+    lunch_start = datetime.combine(date, lunch_start_time, tzinfo=tz)
+    lunch_end = datetime.combine(date, lunch_end_time, tzinfo=tz)
 
     if day_close <= earliest or day_open > latest:
         return []

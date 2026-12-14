@@ -10,24 +10,30 @@ Next.js, а Next.js проксирует запросы server-side.
 
 Время в БД хранится в UTC. SQLite возвращает naive-datetime, поэтому
 все чтения проходят через ``to_utc``/``to_moscow`` — naive считается UTC.
+Локальный пояс берётся из ``settings.timezone``.
+
+IP-адрес для журнала согласий приходит из доверенного заголовка
+``X-Client-IP``, который выставляет Next.js (браузер напрямую в API не
+ходит). Если заголовка нет, используется адрес TCP-соединения.
 """
 
 from __future__ import annotations
 
+import calendar
 import hashlib
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import date as date_type, datetime, time, timedelta, timezone
 from typing import Annotated
 from uuid import UUID
 
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .. import notifications, schemas
+from ..booking_limits import MAX_START_DATE, MIN_START_DATE
+from ..booking_lock import booking_lock
+from ..booking_rules import validate_service_matrix
 from ..config import settings
 from ..db import get_db
 from ..deps import require_internal
@@ -37,12 +43,17 @@ from ..models import (
     ConsentLog,
     ConsentType,
     Doctor,
+    NotificationKind,
+    NotificationLog,
+    NotificationStatus,
     PatientType,
     ScheduleException,
     ScheduleTemplate,
     Service,
+    ServiceCategory,
+    SiteContent,
 )
-from ..slots import MOSCOW_TZ, generate_slots, to_moscow, to_utc
+from ..slots import generate_slots, local_timezone, to_moscow, to_utc
 
 router = APIRouter(
     prefix="/public",
@@ -51,29 +62,6 @@ router = APIRouter(
 )
 
 DOCUMENT_VERSION = "demo-2026-12-13"
-
-# Process-local блокировки. Ключ дня сериализует пересекающиеся старты
-# (10:00 и 10:10), ключ слота — точные повторы. В production несколько
-# инстансов Render не видят эти локи: нужен advisory lock PostgreSQL
-# (pg_advisory_xact_lock) или SERIALIZABLE-транзакция. Partial unique
-# index на (doctor_id, start_at) остаётся последней линией защиты.
-_locks_guard = threading.Lock()
-_day_locks: dict[tuple[int, date_type], threading.Lock] = {}
-_slot_locks: dict[tuple[int, date_type, datetime], threading.Lock] = {}
-
-
-@contextmanager
-def _booking_lock(
-    doctor_id: int, day: date_type, start_utc: datetime
-) -> Iterator[None]:
-    with _locks_guard:
-        day_lock = _day_locks.setdefault((doctor_id, day), threading.Lock())
-        slot_lock = _slot_locks.setdefault(
-            (doctor_id, day, start_utc), threading.Lock()
-        )
-    with day_lock:
-        with slot_lock:
-            yield
 
 
 def _get_doctor(db: Session) -> Doctor:
@@ -96,14 +84,14 @@ def _get_bookable_service(db: Session, service_id: int) -> Service:
         )
     if not service.is_bookable_online:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="Service is not bookable online",
         )
     return service
 
 
 def _day_bounds_utc(day: date_type) -> tuple[datetime, datetime]:
-    start_local = datetime.combine(day, time.min, tzinfo=MOSCOW_TZ)
+    start_local = datetime.combine(day, time.min, tzinfo=local_timezone())
     return to_utc(start_local), to_utc(start_local + timedelta(days=1))
 
 
@@ -161,45 +149,60 @@ def _has_overlap(
     return found is not None
 
 
-def _one_year_before(day: date_type) -> date_type:
-    try:
-        return day.replace(year=day.year - 1)
-    except ValueError:  # 29 февраля
-        return day.replace(year=day.year - 1, day=28)
+def _one_month_before(day: date_type) -> date_type:
+    """Та же дата месяцем раньше; день прижимается к длине месяца."""
+    year, month = day.year, day.month - 1
+    if month == 0:
+        year, month = year - 1, 12
+    last_day = calendar.monthrange(year, month)[1]
+    return date_type(year, month, min(day.day, last_day))
 
 
 def _validate_patient(payload: schemas.AppointmentCreate, day: date_type) -> None:
     if payload.patient_type == PatientType.CHILD:
         if payload.patient_birth_date is None:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=422,
                 detail="patient_birth_date is required for a child",
             )
-        if payload.patient_birth_date > _one_year_before(day):
+        if payload.patient_birth_date > _one_month_before(day):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail="Child must be at least 1 year old at the appointment date",
+                status_code=422,
+                detail="Child must be at least 1 month old at the appointment date",
+            )
+        if not payload.guardian_name:
+            raise HTTPException(
+                status_code=422,
+                detail="guardian_name is required for a child",
             )
 
 
 def _request_metadata(request: Request) -> tuple[str | None, str | None]:
-    client_host = request.client.host if request.client else None
+    # Next.js проксирует запрос server-side и передаёт настоящие IP/UA
+    # браузера в доверенных заголовках. request.client — адрес прокси.
+    client_host = request.headers.get("x-client-ip")
+    if not client_host and request.client:
+        client_host = request.client.host
+    client_host = client_host.strip() if client_host else None
+
     ip_hash = None
     if client_host:
         salt = settings.jwt_secret
         ip_hash = hashlib.sha256(f"consent:{salt}:{client_host}".encode()).hexdigest()
-    user_agent = request.headers.get("user-agent")
+
+    user_agent = request.headers.get("x-client-user-agent") or request.headers.get(
+        "user-agent"
+    )
     return ip_hash, user_agent[:500] if user_agent else None
 
 
 def _record_consents(
-    db: Session, appointment: Appointment, request: Request
+    db: Session, appointment: Appointment, request: Request, *, reminders: bool
 ) -> None:
-    """Пишет согласия формы.
+    """Пишет оба решения формы вместе с их значением.
 
-    ConsentLog в демо не хранит boolean: строка означает отправленное
-    согласие. Обе строки создаются, потому что форма всегда отправляет
-    оба ответа (pd обязателен, напоминания — выбор пациента).
+    ПД обязательны (granted=True), напоминания — выбор пациента. Строка
+    с granted=False хранится, чтобы отказ был доказуемым.
     """
     ip_hash, user_agent = _request_metadata(request)
     db.add_all(
@@ -207,6 +210,7 @@ def _record_consents(
             ConsentLog(
                 appointment_id=appointment.id,
                 consent_type=ConsentType.PD,
+                granted=True,
                 document_version=DOCUMENT_VERSION,
                 ip_hash=ip_hash,
                 user_agent=user_agent,
@@ -214,6 +218,7 @@ def _record_consents(
             ConsentLog(
                 appointment_id=appointment.id,
                 consent_type=ConsentType.REMINDERS,
+                granted=reminders,
                 document_version=DOCUMENT_VERSION,
                 ip_hash=ip_hash,
                 user_agent=user_agent,
@@ -230,8 +235,8 @@ def _to_response(
         status=appointment.status,
         service_id=appointment.service_id,
         service_name=service.name,
-        price=service.price,
-        duration_min=service.duration_min,
+        price=appointment.price_at_booking,
+        duration_min=appointment.duration_min_at_booking,
         doctor_name=doctor.full_name,
         patient_name=appointment.patient_name,
         patient_phone=appointment.patient_phone,
@@ -246,16 +251,78 @@ def _to_response(
     )
 
 
+@router.get("/services", response_model=list[schemas.PublicService])
+def list_services(db: Session = Depends(get_db)) -> list[schemas.PublicService]:
+    """Активные услуги для формы записи.
+
+    UI держится за стабильные id и slug: name, code и price могут
+    меняться, ключ — нет. Категория приходит join-ом, порядок —
+    category.sort_order, затем service.sort_order.
+    """
+    rows = db.execute(
+        sa.select(Service, ServiceCategory)
+        .join(ServiceCategory, ServiceCategory.id == Service.category_id)
+        .where(Service.is_active.is_(True))
+        .order_by(ServiceCategory.sort_order, Service.sort_order, Service.id)
+    ).all()
+    return [
+        schemas.PublicService(
+            id=service.id,
+            slug=service.slug,
+            code=service.code,
+            name=service.name,
+            price=float(service.price),
+            duration_min=service.duration_min,
+            is_bookable_online=service.is_bookable_online,
+            category=schemas.PublicServiceCategory(
+                slug=category.slug, name=category.name
+            ),
+            sort_order=service.sort_order,
+        )
+        for service, category in rows
+    ]
+
+
+@router.get("/content/{key}", response_model=schemas.ContentResponse)
+def get_content(
+    key: Annotated[
+        str,
+        Path(
+            min_length=1,
+            max_length=100,
+            pattern=r"^[A-Za-z0-9._-]+$",
+        ),
+    ],
+    db: Session = Depends(get_db),
+) -> schemas.ContentResponse:
+    """Блок контента страницы по стабильному ключу (например, ``home.hero``).
+
+    ``updated_at`` отдаётся в поясе клиники: SQLite возвращает naive-UTC,
+    ``to_moscow`` превращает его в aware-datetime с offset для UI.
+    """
+    content = db.get(SiteContent, key)
+    if content is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Content not found"
+        )
+    return schemas.ContentResponse(
+        key=content.key,
+        value=content.value,
+        updated_at=to_moscow(content.updated_at),
+    )
+
+
 @router.get("/slots", response_model=schemas.SlotList)
 def list_slots(
-    date: date_type,
+    date: Annotated[date_type, Query(ge=MIN_START_DATE, le=MAX_START_DATE)],
     service_id: Annotated[int, Query(gt=0)],
     db: Session = Depends(get_db),
 ) -> schemas.SlotList:
-    """Свободные слоты дня в Europe/Moscow.
+    """Свободные слоты дня в часовом поясе клиники (``settings.timezone``).
 
     Длительность услуги влияет на сетку: 20-минутный повторный приём
     может начаться там, где 30-минутный уже пересекает обед или закрытие.
+    Границы 1900–2100 не дают переполнить конверсию пояса (date.min/max).
     """
     service = _get_bookable_service(db, service_id)
     doctor = _get_doctor(db)
@@ -278,7 +345,7 @@ def create_appointment(
     """Создаёт запись после проверки согласия, пациента и слота."""
     if not payload.consents.pd:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="Personal data consent is required",
         )
 
@@ -291,6 +358,11 @@ def create_appointment(
     day = start_local.date()
 
     _validate_patient(payload, day)
+    validate_service_matrix(
+        service,
+        patient_type=payload.patient_type,
+        is_first_visit=payload.is_first_visit,
+    )
 
     now = datetime.now(timezone.utc)
     slots = _available_slots(db, doctor, service, day, now)
@@ -301,14 +373,16 @@ def create_appointment(
                 detail="Slot is already booked",
             )
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=422,
             detail="Slot is not available",
         )
 
-    with _booking_lock(doctor.id, day, start_utc):
-        # Перечитываем состояние под локом: между первичной проверкой и
-        # записью слот мог занять другой запрос.
-        db.expire_all()
+    with booking_lock(doctor.id, day, start_utc):
+        # Начинаем свежую транзакцию: SELECT до лока мог открыть snapshot
+        # (SQLite держит его до конца транзакции) и скрыть чужой commit.
+        # Revalidation и вставка выполняются уже в одной новой транзакции.
+        db.rollback()
+        end_utc = start_utc + timedelta(minutes=service.duration_min)
         now = datetime.now(timezone.utc)
         slots = _available_slots(db, doctor, service, day, now)
         if start_local not in slots:
@@ -329,16 +403,25 @@ def create_appointment(
             is_first_visit=payload.is_first_visit,
             start_at=start_utc,
             end_at=end_utc,
+            price_at_booking=service.price,
+            duration_min_at_booking=service.duration_min,
             status=AppointmentStatus.CONFIRMED,
             source="online",
         )
         db.add(appointment)
         try:
             db.flush()
-            _record_consents(db, appointment, request)
+            _record_consents(
+                db,
+                appointment,
+                request,
+                reminders=payload.consents.reminders,
+            )
             db.add_all(
                 notifications.plan_appointment_notifications(
-                    appointment, service.name
+                    appointment,
+                    service.name,
+                    reminders=payload.consents.reminders,
                 )
             )
             db.commit()
@@ -408,6 +491,19 @@ def cancel_appointment(
             detail="Completed or missed appointment cannot be cancelled",
         )
     appointment.status = AppointmentStatus.CANCELLED
+    # Запланированные напоминания больше не актуальны: фиксируем отказ
+    # от отправки в журнале, чтобы mock-очередь не выглядела живой.
+    db.execute(
+        sa.update(NotificationLog)
+        .where(
+            NotificationLog.appointment_id == appointment.id,
+            NotificationLog.kind.in_(
+                [NotificationKind.REMINDER_24H, NotificationKind.REMINDER_1H]
+            ),
+            NotificationLog.status == NotificationStatus.MOCK_PLANNED,
+        )
+        .values(status=NotificationStatus.SKIPPED)
+    )
     db.commit()
     return schemas.CancelResponse(
         public_id=appointment.public_id, status=appointment.status

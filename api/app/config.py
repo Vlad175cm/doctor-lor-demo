@@ -1,8 +1,14 @@
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_API_INTERNAL_TOKEN = "dev-internal-token"
 DEV_JWT_SECRET = "dev-jwt-secret"
+
+# Только эти значения отключают production-guard. Всё остальное —
+# production, prod, staging, опечатка — считается production (fail closed).
+NON_PRODUCTION_ENVIRONMENTS = frozenset({"development", "test"})
 
 # Значения из `.env.example`: они тоже считаются заглушками и не годятся
 # для production.
@@ -13,13 +19,19 @@ _PLACEHOLDER_TOKENS = {
 }
 
 
+def is_non_production_env(environment: str) -> bool:
+    """True только для явных development/test; остальное — production."""
+    return environment.strip().lower() in NON_PRODUCTION_ENVIRONMENTS
+
+
 class Settings(BaseSettings):
     """Настройки API из переменных окружения.
 
-    Fail closed: без явного `APP_ENV=development` окружение считается
-    production, и `validate_runtime()` отвергает SQLite и dev-токены.
-    Локальная разработка обязана явно выставить `APP_ENV=development`
-    (см. `.env.example`).
+    Fail closed: только явные `APP_ENV=development` и `APP_ENV=test`
+    считаются не-production. Любое другое значение (включая production,
+    prod, staging и опечатки) проходит production-guard, который отвергает
+    SQLite и dev-токены. Локальная разработка обязана явно выставить
+    `APP_ENV=development` (см. `.env.example`).
     """
 
     model_config = SettingsConfigDict(
@@ -53,13 +65,33 @@ class Settings(BaseSettings):
             return "postgresql+psycopg://" + value[len("postgresql://") :]
         return value
 
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: str) -> str:
+        """Опечатка в TIMEZONE должна падать на старте, а не в каждом запросе.
+
+        `ZoneInfo` проверяется всегда, независимо от окружения: иначе
+        неизвестное имя базы часовых поясов даёт 500 только при генерации
+        слотов.
+        """
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("TIMEZONE must not be empty")
+        try:
+            ZoneInfo(normalized)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"Unknown TIMEZONE: {value!r}") from exc
+        return normalized
+
     def validate_runtime(self) -> None:
         """Fail fast при опасной production-конфигурации.
 
-        В development и на локальном SQLite проверки не мешают. В production
-        запрещены SQLite, пустые/dev-токены и значения-заглушки из примера.
+        В development и test проверки не мешают. Любое другое значение
+        окружения (production, prod, staging, опечатка) считается
+        production: запрещены SQLite, пустые/dev-токены и значения-заглушки
+        из примера.
         """
-        if self.environment.strip().lower() != "production":
+        if is_non_production_env(self.environment):
             return
 
         problems: list[str] = []
@@ -67,18 +99,21 @@ class Settings(BaseSettings):
             problems.append(
                 "DATABASE_URL must point to PostgreSQL, not SQLite, in production"
             )
+        # Сравниваем значения без пробелов: " dev-token " иначе обходит guard.
+        api_internal_token = self.api_internal_token.strip()
+        jwt_secret = self.jwt_secret.strip()
         if (
-            not self.api_internal_token.strip()
-            or self.api_internal_token in _PLACEHOLDER_TOKENS
-            or self.api_internal_token == DEV_API_INTERNAL_TOKEN
+            not api_internal_token
+            or api_internal_token in _PLACEHOLDER_TOKENS
+            or api_internal_token == DEV_API_INTERNAL_TOKEN
         ):
             problems.append(
                 "API_INTERNAL_TOKEN must be set to a strong non-default value"
             )
         if (
-            not self.jwt_secret.strip()
-            or self.jwt_secret in _PLACEHOLDER_TOKENS
-            or self.jwt_secret == DEV_JWT_SECRET
+            not jwt_secret
+            or jwt_secret in _PLACEHOLDER_TOKENS
+            or jwt_secret == DEV_JWT_SECRET
         ):
             problems.append("JWT_SECRET must be set to a strong non-default value")
 

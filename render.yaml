@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: doctor-lor-api
+    runtime: python
+    plan: free
+    rootDir: api
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: API_INTERNAL_TOKEN
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: DEMO_ADMIN_USERNAME
+        value: lyzlov
+      - key: DEMO_ADMIN_PASSWORD
+        sync: false
+      - key: NOTIFICATIONS_ENABLED
+        value: "false"
+      - key: TIMEZONE
+        value: Europe/Moscow
+      - key: PYTHON_VERSION
+        value: 3.12.7

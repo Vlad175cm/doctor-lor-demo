@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import re
 from datetime import date, datetime
-from decimal import Decimal
+from typing import Any
 from uuid import UUID
 
 from pydantic import BaseModel, Field, field_validator
 
+from .booking_limits import validate_start_at_bounds
 from .models import AppointmentStatus, PatientType
 
 _EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-_PHONE_RE = re.compile(r"^\+7\d{10}$")
+_PHONE_RE = re.compile(r"^\+7[0-9]{10}$")
 
 
 class Consents(BaseModel):
@@ -62,16 +63,44 @@ class AppointmentCreate(BaseModel):
             raise ValueError("patient_email is invalid")
         return value
 
+    @field_validator("guardian_name")
+    @classmethod
+    def validate_guardian_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
     @field_validator("start_at")
     @classmethod
     def validate_start_at(cls, value: datetime) -> datetime:
-        if value.tzinfo is None or value.utcoffset() is None:
-            raise ValueError("start_at must include a timezone offset")
-        return value
+        return validate_start_at_bounds(value)
 
 
 class SlotList(BaseModel):
     slots: list[datetime]
+
+
+class PublicServiceCategory(BaseModel):
+    """Категория услуги в публичном каталоге."""
+
+    slug: str
+    name: str
+
+
+class PublicService(BaseModel):
+    """Активная услуга для формы записи: стабильные id и slug."""
+
+    id: int
+    slug: str
+    code: str
+    name: str
+    # Как и в AppointmentResponse, цена — число для удобства UI.
+    price: float
+    duration_min: int
+    is_bookable_online: bool
+    category: PublicServiceCategory
+    sort_order: int
 
 
 class AppointmentResponse(BaseModel):
@@ -79,7 +108,10 @@ class AppointmentResponse(BaseModel):
     status: AppointmentStatus
     service_id: int
     service_name: str
-    price: Decimal
+    # В JSON отдаём число, чтобы UI мог сразу форматировать цену.
+    # Берём снимок из Appointment, а не текущий прайс Service: изменение
+    # цены после записи не должно переписывать подтверждение.
+    price: float
     duration_min: int
     doctor_name: str
     patient_name: str
@@ -97,3 +129,12 @@ class AppointmentResponse(BaseModel):
 class CancelResponse(BaseModel):
     public_id: UUID
     status: AppointmentStatus
+
+
+class ContentResponse(BaseModel):
+    """Блок контента сайта: ключ, JSON-значение и время обновления."""
+
+    key: str
+    value: dict[str, Any]
+    # Время в поясе клиники, как и остальные даты публичного API.
+    updated_at: datetime

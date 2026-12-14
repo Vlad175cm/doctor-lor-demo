@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import func, select
@@ -9,6 +9,7 @@ from app.models import (
     AppointmentStatus,
     Doctor,
     PatientType,
+    ScheduleException,
     Service,
     ServiceCategory,
 )
@@ -41,6 +42,8 @@ def _appointment(doctor: Doctor, service: Service) -> Appointment:
         patient_type=PatientType.ADULT,
         start_at=start_at,
         end_at=start_at + timedelta(minutes=30),
+        price_at_booking=service.price,
+        duration_min_at_booking=service.duration_min,
     )
 
 
@@ -48,6 +51,36 @@ def test_service_is_not_seed_managed_by_default(db_session):
     _, service = _doctor_and_service(db_session)
 
     assert service.seed_managed is False
+
+
+def test_two_active_appointments_same_doctor_start_raise_integrityerror(
+    db_session,
+):
+    """Partial unique index — последняя линия защиты от двойной записи.
+
+    Process-local локи покрывают один инстанс; при нескольких инстансах
+    пересечение 10:00/10:10 остаётся известным ограничением, но точный
+    повтор старта запрещён на уровне БД.
+    """
+    doctor, service = _doctor_and_service(db_session)
+    db_session.add(_appointment(doctor, service))
+    db_session.commit()
+
+    db_session.add(_appointment(doctor, service))
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
+
+
+def test_schedule_exception_date_is_unique(db_session):
+    """Одна дата — одно исключение, иначе slot engine читает только первое."""
+    db_session.add(ScheduleException(date=date(2026, 12, 15), is_closed=True))
+    db_session.commit()
+
+    db_session.add(ScheduleException(date=date(2026, 12, 15), is_closed=False))
+    with pytest.raises(IntegrityError):
+        db_session.commit()
+    db_session.rollback()
 
 
 def test_cancelled_appointment_frees_slot_for_rebooking(db_session):

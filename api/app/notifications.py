@@ -28,12 +28,14 @@ _KIND_TEXT = {
 
 
 def plan_appointment_notifications(
-    appointment: Appointment, service_name: str
+    appointment: Appointment, service_name: str, *, reminders: bool
 ) -> list[NotificationLog]:
-    """Готовит три mock-строки журнала для новой записи.
+    """Готовит mock-строки журнала для новой записи.
 
-    Функция ничего не коммитит и не делает сетевых вызовов. Вызывающий
-    код добавляет результат в сессию в той же транзакции, что и запись.
+    Подтверждение создаётся всегда; напоминания — только при явном
+    согласии пациента (``reminders=True``). Функция ничего не коммитит
+    и не делает сетевых вызовов. Вызывающий код добавляет результат в
+    сессию в той же транзакции, что и запись.
     """
     now = datetime.now(timezone.utc)
     start_utc = to_utc(appointment.start_at)
@@ -48,9 +50,12 @@ def plan_appointment_notifications(
 
     schedule: tuple[tuple[NotificationKind, datetime], ...] = (
         (NotificationKind.CONFIRMATION, now),
-        (NotificationKind.REMINDER_24H, start_utc - timedelta(hours=24)),
-        (NotificationKind.REMINDER_1H, start_utc - timedelta(hours=1)),
     )
+    if reminders:
+        schedule += (
+            (NotificationKind.REMINDER_24H, start_utc - timedelta(hours=24)),
+            (NotificationKind.REMINDER_1H, start_utc - timedelta(hours=1)),
+        )
 
     notifications: list[NotificationLog] = []
     for kind, scheduled_at in schedule:

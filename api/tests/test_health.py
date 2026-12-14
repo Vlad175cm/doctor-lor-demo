@@ -1,12 +1,17 @@
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.db import get_db
+from app.db import engine, get_db
 from app.main import app
 
 
 class BrokenSession:
     def execute(self, *args, **kwargs):
         raise SQLAlchemyError("database is down")
+
+
+def test_engine_hides_bound_parameters():
+    """Error-логи не должны печатать ПДн из bind-параметров."""
+    assert engine.hide_parameters is True
 
 
 def test_health(client):

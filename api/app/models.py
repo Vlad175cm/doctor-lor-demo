@@ -158,6 +158,11 @@ class ScheduleTemplate(Base):
 
 class ScheduleException(Base):
     __tablename__ = "schedule_exceptions"
+    # Одна дата — одно исключение: иначе slot engine молча применяет
+    # только первую строку и правки в админке «не работают».
+    __table_args__ = (
+        sa.UniqueConstraint("date", name="uq_schedule_exceptions_date"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     date: Mapped[date] = mapped_column(sa.Date, nullable=False, index=True)
@@ -212,6 +217,14 @@ class Appointment(Base):
     end_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False
     )
+    # Снимок условий на момент записи: изменение прайса в админке не
+    # переписывает уже созданную запись и подтверждение пациенту.
+    price_at_booking: Mapped[Decimal] = mapped_column(
+        sa.Numeric(10, 2), nullable=False
+    )
+    duration_min_at_booking: Mapped[int] = mapped_column(
+        sa.Integer, nullable=False
+    )
     status: Mapped[AppointmentStatus] = mapped_column(
         _enum(AppointmentStatus, "appointment_status"),
         nullable=False,
@@ -235,6 +248,11 @@ class ConsentLog(Base):
     )
     consent_type: Mapped[ConsentType] = mapped_column(
         _enum(ConsentType, "consent_type"), nullable=False
+    )
+    # Решение пациента фиксируется и при отказе: строка с granted=False
+    # доказывает, что напоминания не были согласованы.
+    granted: Mapped[bool] = mapped_column(
+        sa.Boolean, nullable=False, default=True
     )
     document_version: Mapped[str] = mapped_column(sa.String(50), nullable=False)
     accepted_at: Mapped[datetime] = mapped_column(

@@ -1,164 +1,101 @@
-# Доктор ЛОР — демо-версия сайта
+# Доктор ЛОР — сайт и админка
 
-Демо-версия нового сайта ЛОР-клиники «Доктор ЛОР» в Переславле-Залесском:
-публичные страницы, онлайн-запись на консультации и админка.
+Демо-версия нового сайта ЛОР-кабинета «Доктор ЛОР» в Переславле-Залесском:
+публичные страницы, онлайн-запись на консультации, скрытая админка, mock-журнал уведомлений.
 
-> Это демо, а не продакшен. Реальные персональные данные пациентов вводить
-> нельзя. Уведомления выключены и пишутся только в mock-журнал. Пароли и
-> токены живут в переменных окружения и не коммитятся.
+> Это демо, а не продакшен. Реальные персональные данные пациентов вводить нельзя.
+> SMS/email/MAX не отправляются. Vercel/Render/Neon — не российская инфраструктура.
+> Для продакшена нужен переезд в РФ и юридическая проверка документов.
 
-## Что уже готово
+## Что готово
 
-- `api/` — FastAPI + SQLAlchemy 2.0 + Alembic.
-- Модели: админ, врач, категории и услуги, расписание, записи, согласия,
-  журнал уведомлений, контент, аудит, попытки входа.
-- `GET /health` — проверяет соединение с БД (`SELECT 1`) и отдаёт 503, если
-  БД недоступна.
-- Seed: врач Лызлов Василий Михайлович, полный прайс из приложения A
-  (32 позиции, 24 уникальных кода), расписание пн–сб с обедом 13:00–13:15,
-  админ `lyzlov` с argon2-хешем, базовый контент сайта.
-- `web/` — следующий этап, пока не создан.
+- `web/` — Next.js 16, React 19, Tailwind 4: главная, врач, услуги, запись, информация, контакты, поиск, карта сайта.
+- `api/` — FastAPI, SQLAlchemy 2, Alembic, PostgreSQL/SQLite: слоты, запись, согласия, контент, auth, админ-API.
+- Онлайн-запись: взрослый/ребёнок, первичный/повторный, 30 дней, слоты, согласия, подтверждение.
+- Админка: dashboard, календарь, записи, расписание, услуги и цены, контент, уведомления, пользователи, аудит.
+- Скрытый вход: `/admin` → 404; только `ADMIN_ENTRY_PATH` из env.
+- 24-часовое время в админке; все записи по умолчанию; редактирование/удаление администраторов.
+- Тесты: API 193, web 119 unit, 70+ E2E.
 
-## Структура
+## Документация
 
-```text
-api/
-  app/                config, db, models, main, seed
-  alembic/            миграции
-  tests/              pytest, SQLite в памяти
-  requirements.txt    runtime-зависимости
-  requirements-dev.txt  runtime + pytest/httpx
-  Dockerfile          non-root
-docker-compose.yml      необязательный локальный PostgreSQL
-Makefile
-.env.example
-```
+| Файл | Что внутри |
+|---|---|
+| `docs/CODE_GUIDE.md` | стек, структура, где что менять, API, страницы, тесты |
+| `docs/ARCHITECTURE.md` | схема запросов, безопасность, поток записи |
+| `docs/DATABASE.md` | таблицы, очистка тестовых данных, бэкапы, Neon |
+| `docs/ADMIN_GUIDE.md` | простая инструкция для владельца |
+| `docs/DEPLOY.md` | Vercel + Render + Neon, env, миграции, seed, откат |
+| `docs/REVIEW.md` | чек-лист для ИТ-специалиста |
+| `docs/PROJECT.md` | текущее состояние |
+| `docs/DECISIONS.md` | принятые решения |
+| `docs/TASKS.md` | задачи |
+| `docs/CHANGELOG.md` | история изменений |
 
-## Требования
+## Быстрый старт локально
 
-- Python 3.12
-- [uv](https://docs.astral.sh/uv/)
-- Docker — только если нужен локальный PostgreSQL вместо SQLite
-
-## Быстрый старт без Docker (SQLite)
+Требования: Python 3.12 + `uv`, Node 20+, npm.
 
 ```bash
-uv venv --python 3.12 .venv
+cd /home/vlad/doctor-lor-13.12.2026
+set -a && . ./.env && set +a
+
+# API на SQLite
+uv venv --python 3.12 .venv 2>/dev/null || true
 . .venv/bin/activate
 uv pip install -r api/requirements-dev.txt
 
-export APP_ENV=development   # без этого API считает окружение production
 cd api
+export APP_ENV=development
+export DATABASE_URL="sqlite+pysqlite:///./local.db"
 alembic upgrade head
-export DEMO_ADMIN_PASSWORD='придумайте-пароль'
-python -m app.seed
-uvicorn app.main:app --reload
+DEMO_ADMIN_PASSWORD='...' python -m app.seed
+API_INTERNAL_TOKEN='...' JWT_SECRET='...' uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-`DEMO_ADMIN_PASSWORD` обязателен: фиксированного пароля в коде нет, без него
-seed завершается с ненулевым кодом и подсказкой. В БД попадает только
-argon2-хеш (`$argon2id$...`).
-
-Проверка:
+В другом терминале:
 
 ```bash
-curl http://127.0.0.1:8000/health
-# {"status":"ok","db":"ok"}
+cd web
+npm install
+API_BASE_URL=http://127.0.0.1:8000 API_INTERNAL_TOKEN='...' \
+  RATE_LIMIT_MODE=api DEMO_PASSWORD='...' DEMO_SESSION_SECRET='...' \
+  ADMIN_ENTRY_PATH=/your-secret-path \
+  npm run dev -- --port 3300
 ```
 
-По умолчанию используется SQLite-файл `api/doctorlor.db` (в git не попадает).
-Seed не создаёт таблицы: сначала нужен `alembic upgrade head`, иначе он
-завершится с ошибкой и напомнит про миграции. Повторный запуск seed обновляет
-демо-данные, а не создаёт дубликаты: услуги ищутся по `slug`, а деактивируются
-только услуги, созданные самим seed (`seed_managed=True`). Услуги, добавленные
-вручную через админку, повторный seed не выключает.
-
-## Необязательный PostgreSQL в Docker
-
-```bash
-export POSTGRES_PASSWORD='локальный-пароль'
-make dev    # docker compose up -d db; порт слушает только 127.0.0.1:5432
-
-export DATABASE_URL="postgresql+psycopg://doctorlor:${POSTGRES_PASSWORD}@localhost:5432/doctorlor"
-cd api
-alembic upgrade head
-DEMO_ADMIN_PASSWORD='придумайте-пароль' python -m app.seed
-```
-
-`docker-compose.yml` не содержит дефолтного пароля: `POSTGRES_PASSWORD` обязан
-быть задан (например, в локальном `.env`, который не коммитится). `make down`
-подставляет `.env.example`, поэтому работает и без `POSTGRES_PASSWORD` в
-шелле. Docker и PostgreSQL не обязательны: тесты и seed работают на SQLite.
-
-## Переменные окружения
-
-Список переменных — в `.env.example`. API не читает `.env` автоматически:
-локально экспортируйте переменные в окружение, а на хостинге задайте их в
-env-панели. Сам `.env` в git не попадает.
-
-| Переменная | Назначение |
-|---|---|
-| `APP_ENV` | `production` (по умолчанию, fail closed) или явно `development` локально |
-| `DATABASE_URL` | Строка подключения SQLAlchemy; по умолчанию локальный SQLite |
-| `API_INTERNAL_TOKEN` | Токен между Next.js и FastAPI (закрытый API) |
-| `JWT_SECRET` | Подпись JWT админки |
-| `DEMO_ADMIN_USERNAME` | Логин админа, по умолчанию `lyzlov` |
-| `DEMO_ADMIN_PASSWORD` | Обязателен для seed; хранится только argon2-хеш |
-| `NOTIFICATIONS_ENABLED` | В демо всегда `false` |
-| `TIMEZONE` | Часовой пояс, по умолчанию `Europe/Moscow` |
-| `POSTGRES_PASSWORD` | Пароль локального Docker PostgreSQL (обязателен для `make dev`) |
-
-Схемы `postgres://` и `postgresql://` автоматически приводятся к
-`postgresql+psycopg://`.
-
-При `APP_ENV=production` API проверяет конфигурацию на старте и падает с
-понятной ошибкой, если `DATABASE_URL` указывает на SQLite или
-`API_INTERNAL_TOKEN` / `JWT_SECRET` пустые либо равны dev-заглушкам. Если
-`APP_ENV` не задан, окружение считается production: локальный запуск обязан
-явно выставить `APP_ENV=development`.
+Открыть `http://localhost:3300/gate`, ввести gate-пароль. Админка — по секретному
+пути из `ADMIN_ENTRY_PATH`, логин `lyzlov`.
 
 ## Тесты
 
 ```bash
-cd api
-pytest tests -q
+# API
+. .venv/bin/activate
+APP_ENV=test pytest api/tests -q
+
+# Web
+cd web
+npm run typecheck
+npm run lint
+npm run test:unit
+npm run build
+PLAYWRIGHT_CHROME_PATH=/tmp/opencode/doctor-lor-chrome/chrome-linux64/chrome \
+  npx playwright test --trace off
 ```
 
-или из корня:
+## Деплой
 
-```bash
-make test
-```
+- Vercel — `web/`
+- Render — `api/`, `render.yaml`
+- Neon — PostgreSQL
 
-Тесты поднимают изолированный SQLite в памяти, создают схему через
-`Base.metadata.create_all` и подменяют `get_db`. Docker и PostgreSQL не нужны.
-`api/requirements-dev.txt` содержит runtime-зависимости плюс pytest и httpx.
+Полные шаги: `docs/DEPLOY.md`.
 
-## Миграции
+## Безопасность
 
-```bash
-cd api
-alembic upgrade head       # применить
-alembic downgrade base     # откатить всё
-alembic check              # проверить, что модели и миграции совпадают
-```
-
-URL для Alembic берётся из `DATABASE_URL` (см. `api/alembic/env.py`).
-
-> Миграция `0001_initial.py` перегенерирована до первого деплоя (в неё
-> добавлена колонка `services.seed_managed`); развёрнутых БД ещё нет. Если
-> локальный `api/doctorlor.db` остался от более раннего запуска, удалите его и
-> выполните `alembic upgrade head` заново — в старом файле нет новой колонки.
-
-## Ограничения демо
-
-- Только вымышленные пациенты и телефоны; реальные ПДн не вводить.
-- SMS, email, MAX и Telegram не отправляются; включён только mock-журнал.
-- Онлайн-запись — только на консультации; процедуры бронируются через
-  администратора или по телефону.
-- Vercel + Render + Neon — не российская инфраструктура. Для продакшена нужен
-  переезд в РФ и юридическая проверка документов.
-- Юридические тексты и согласия — черновики, требуют проверки юристом.
-
-Подробности: `docs/PROJECT.md`, `docs/DECISIONS.md` и
-`docs/plans/2026-12-13-doctor-lor-demo.md`.
+- Секреты только в env; `.env`, `web/.env.local`, `api/local.db` — gitignored.
+- Gate-cookie HttpOnly, HMAC; админ-JWT HttpOnly; API закрыт `X-Internal-Token`.
+- `/admin` 404; секретный путь не публикуется.
+- Rate limit 5/10 минут; noindex/robots disallow.
+- Демо, не продакшен.
