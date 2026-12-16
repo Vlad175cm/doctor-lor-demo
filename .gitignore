@@ -19,3 +19,4 @@ dist/
 test-results*/
 api/backups/
 *.db.bak*
+docs/
