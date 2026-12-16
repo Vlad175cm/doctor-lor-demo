@@ -233,6 +233,14 @@ class ScheduleExceptionCreate(BaseModel):
 
     @model_validator(mode="after")
     def validate_times(self) -> ScheduleExceptionCreate:
+        if self.is_closed:
+            # Закрытый день закрывает день целиком: интервал не нужен и
+            # не сохраняется, даже если клиент прислал старые поля.
+            self.start_time = None
+            self.end_time = None
+            return self
+        if (self.start_time is None) != (self.end_time is None):
+            raise ValueError("start_time and end_time must be set together")
         if (
             self.start_time is not None
             and self.end_time is not None
@@ -355,6 +363,11 @@ class NotificationOut(BaseModel):
     scheduled_at: datetime | None
     payload_preview: str | None
     created_at: datetime
+    sent_at: datetime | None = None
+    failed_at: datetime | None = None
+    attempts: int = 0
+    provider_message_id: str | None = None
+    error: str | None = None
 
 
 # --- Аудит ----------------------------------------------------------------

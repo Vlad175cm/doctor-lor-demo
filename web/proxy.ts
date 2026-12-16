@@ -129,8 +129,8 @@ export async function proxy(request: NextRequest) {
 
 export const config = {
   matcher: [
-    // Everything except the gate, the gate API, Next.js assets, static images,
-    // the favicon and robots.txt.
-    "/((?!gate(?:/|$)|api/gate(?:/|$)|_next/|images/|favicon.ico|icon.png|apple-icon.png|robots.txt).*)",
+    // Everything except the gate, the gate API, the Telegram webhook proxy,
+    // Next.js assets, static images, the favicon and robots.txt.
+    "/((?!gate(?:/|$)|api/gate(?:/|$)|api/telegram/webhook(?:/|$)|_next/|images/|favicon.ico|icon.png|apple-icon.png|robots.txt).*)",
   ],
 };

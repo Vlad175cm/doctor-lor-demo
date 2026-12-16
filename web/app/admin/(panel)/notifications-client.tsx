@@ -12,12 +12,42 @@ import {
   channelLabels,
   formatDateTime,
   formatPlainDate,
+  notificationDeliveryText,
   notificationKindLabels,
   notificationStatusLabels,
 } from "@/lib/admin-format";
 
 function statusClass(status: AdminNotification["status"]): string {
-  return status === "skipped" ? "admin-badge admin-badge--neutral" : "admin-badge admin-badge--mock";
+  switch (status) {
+    case "sent":
+      return "admin-badge admin-badge--sent";
+    case "failed":
+      return "admin-badge admin-badge--failed";
+    case "planned":
+      return "admin-badge admin-badge--planned";
+    case "sending":
+      return "admin-badge admin-badge--sending";
+    case "mock_planned":
+    case "mock_sent":
+      return "admin-badge admin-badge--mock";
+    default:
+      return "admin-badge admin-badge--neutral";
+  }
+}
+
+function deliveryCell(item: AdminNotification) {
+  const delivery = notificationDeliveryText(item);
+  return (
+    <td className="min-w-[200px] text-xs text-muted">
+      <div className="break-words">{delivery.primary}</div>
+      {delivery.attempts ? <div className="mt-0.5">{delivery.attempts}</div> : null}
+      {delivery.error ? (
+        <div className="mt-0.5 break-words font-medium text-red-700">
+          {delivery.error}
+        </div>
+      ) : null}
+    </td>
+  );
 }
 
 export function NotificationsClient() {
@@ -27,7 +57,7 @@ export function NotificationsClient() {
     <>
       <AdminPageHeader
         title="Уведомления"
-        description="Mock-журнал: реальные SMS, email и MAX не отправляются. В журнале нет ФИО и телефонов пациентов."
+        description="Журнал уведомлений Telegram: подтверждения, напоминания и новые записи. SMS, email и MAX не подключены. В журнале нет ФИО и телефонов пациентов."
         actions={
           <button
             type="button"
@@ -57,6 +87,7 @@ export function NotificationsClient() {
                 <th>Событие</th>
                 <th>Статус</th>
                 <th>Запланировано</th>
+                <th>Отправлено / ошибка</th>
                 <th>Превью</th>
               </tr>
             </thead>
@@ -78,6 +109,7 @@ export function NotificationsClient() {
                   <td className="admin-nowrap text-xs text-muted">
                     {item.scheduled_at ? formatDateTime(item.scheduled_at) : "—"}
                   </td>
+                  {deliveryCell(item)}
                   <td className="min-w-[200px] text-xs text-muted">
                     {item.payload_preview || "—"}
                   </td>

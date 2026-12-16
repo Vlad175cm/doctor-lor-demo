@@ -21,6 +21,16 @@ from app.main import app  # noqa: E402
 from app.seed import seed  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _reset_telegram_start_rate_limit():
+    """In-memory /start rate limit не должен протекать между тестами."""
+    from app.routers import telegram as telegram_router
+
+    telegram_router.reset_start_rate_limit()
+    yield
+    telegram_router.reset_start_rate_limit()
+
+
 @pytest.fixture()
 def engine():
     """Изолированная SQLite-база в памяти на каждый тест."""

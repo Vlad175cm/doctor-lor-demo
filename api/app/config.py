@@ -52,8 +52,23 @@ class Settings(BaseSettings):
     jwt_secret: str = DEV_JWT_SECRET
     demo_admin_username: str = "lyzlov"
     demo_admin_password: str = ""
+    # Legacy-флаг mock-уведомлений: оставлен для совместимости env,
+    # новая отправка управляется только TELEGRAM_ENABLED.
     notifications_enabled: bool = False
+    telegram_enabled: bool = False
+    telegram_bot_token: str = ""
+    telegram_bot_username: str = ""
+    telegram_admin_chat_id: int | None = None
+    telegram_webhook_secret: str = ""
+    cron_secret: str = ""
     timezone: str = "Europe/Moscow"
+
+    @field_validator("telegram_admin_chat_id", mode="before")
+    @classmethod
+    def empty_chat_id_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("database_url")
     @classmethod

@@ -57,8 +57,8 @@ export function DashboardClient({ basePath }: { basePath: string }) {
             </div>
           </div>
 
-          <div className="mt-4 grid gap-4 lg:grid-cols-[1.1fr_.9fr]">
-            <AdminCard>
+          <div className="mt-4 grid min-w-0 gap-4 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
+            <AdminCard className="min-w-0">
               <div className="admin-card__head">
                 <h2 className="admin-card__title">Статусы записей</h2>
               </div>
@@ -75,7 +75,7 @@ export function DashboardClient({ basePath }: { basePath: string }) {
               </div>
             </AdminCard>
 
-            <AdminCard>
+            <AdminCard className="min-w-0">
               <div className="admin-card__head">
                 <h2 className="admin-card__title">Быстрые переходы</h2>
               </div>

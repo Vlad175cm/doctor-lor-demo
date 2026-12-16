@@ -51,24 +51,31 @@ class AppointmentStatus(str, enum.Enum):
 class ConsentType(str, enum.Enum):
     PD = "pd"
     REMINDERS = "reminders"
+    TELEGRAM = "telegram"
 
 
 class NotificationChannel(str, enum.Enum):
     SMS = "sms"
     EMAIL = "email"
     MAX = "max"
+    TELEGRAM = "telegram"
 
 
 class NotificationKind(str, enum.Enum):
     CONFIRMATION = "confirmation"
     REMINDER_24H = "reminder_24h"
     REMINDER_1H = "reminder_1h"
+    ADMIN_NEW_BOOKING = "admin_new_booking"
 
 
 class NotificationStatus(str, enum.Enum):
     MOCK_PLANNED = "mock_planned"
     MOCK_SENT = "mock_sent"
     SKIPPED = "skipped"
+    PLANNED = "planned"
+    SENDING = "sending"
+    SENT = "sent"
+    FAILED = "failed"
 
 
 class LoginKind(str, enum.Enum):
@@ -264,6 +271,13 @@ class ConsentLog(Base):
 
 class NotificationLog(Base):
     __tablename__ = "notification_logs"
+    __table_args__ = (
+        sa.Index(
+            "ix_notification_logs_status_scheduled_at",
+            "status",
+            "scheduled_at",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     appointment_id: Mapped[int] = mapped_column(
@@ -278,12 +292,46 @@ class NotificationLog(Base):
     status: Mapped[NotificationStatus] = mapped_column(
         _enum(NotificationStatus, "notification_status"),
         nullable=False,
-        default=NotificationStatus.MOCK_PLANNED,
+        default=NotificationStatus.PLANNED,
     )
     scheduled_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
     payload_preview: Mapped[str | None] = mapped_column(sa.String(500))
+    recipient_chat_id: Mapped[int | None] = mapped_column(sa.BigInteger)
+    sent_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    failed_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    locked_at: Mapped[datetime | None] = mapped_column(sa.DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(sa.Integer, nullable=False, default=0)
+    provider_message_id: Mapped[str | None] = mapped_column(sa.String(64))
+    error: Mapped[str | None] = mapped_column(sa.String(500))
     created_at: Mapped[datetime] = mapped_column(
         sa.DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+
+class TelegramBinding(Base):
+    __tablename__ = "telegram_bindings"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    phone: Mapped[str] = mapped_column(sa.String(20), nullable=False, unique=True)
+    chat_id: Mapped[int | None] = mapped_column(sa.BigInteger, index=True)
+    is_active: Mapped[bool] = mapped_column(sa.Boolean, nullable=False, default=False)
+    token_hash: Mapped[str | None] = mapped_column(sa.String(64), unique=True)
+    token_expires_at: Mapped[datetime | None] = mapped_column(
+        sa.DateTime(timezone=True)
+    )
+    consent_granted_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    consent_document_version: Mapped[str] = mapped_column(
+        sa.String(50), nullable=False
+    )
+    consent_ip_hash: Mapped[str | None] = mapped_column(sa.String(64))
+    consent_user_agent: Mapped[str | None] = mapped_column(sa.String(500))
+    created_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        sa.DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
 
 

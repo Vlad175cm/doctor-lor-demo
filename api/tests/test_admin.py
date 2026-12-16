@@ -24,6 +24,7 @@ from app.models import (
     AppointmentStatus,
     AuditLog,
     ConsentLog,
+    NotificationChannel,
     NotificationKind,
     NotificationLog,
     NotificationStatus,
@@ -75,7 +76,8 @@ def months_before(day: date, months: int) -> date:
 def internal(monkeypatch) -> dict[str, str]:
     # Все /admin/* закрыты внутренним токеном; в тестах он есть всегда.
     monkeypatch.setattr(settings, "api_internal_token", INTERNAL_TOKEN)
-    monkeypatch.setattr(settings, "notifications_enabled", False)
+    monkeypatch.setattr(settings, "telegram_enabled", False)
+    monkeypatch.setattr(settings, "telegram_bot_token", "")
     return {"X-Internal-Token": INTERNAL_TOKEN}
 
 
@@ -323,8 +325,10 @@ def test_admin_appointment_create(client, db_session, owner_headers):
         )
     )
     assert len(logs) == 1
-    assert logs[0].kind == NotificationKind.CONFIRMATION
-    assert logs[0].status == NotificationStatus.MOCK_PLANNED
+    assert logs[0].kind == NotificationKind.ADMIN_NEW_BOOKING
+    assert logs[0].channel == NotificationChannel.TELEGRAM
+    assert logs[0].status == NotificationStatus.PLANNED
+    assert logs[0].attempts == 0
 
     audit = audit_entries(db_session, "appointment.create")[-1]
     assert audit.entity == "appointment"
@@ -941,7 +945,7 @@ def test_admin_cancel_marks_reminders_skipped(
     adult = service_id(db_session, "consultation-adult-primary")
     slots = client.get(
         "/public/slots",
-        params={"date": DAY.isoformat(), "service_id": adult},
+        params={"date": DAY2.isoformat(), "service_id": adult},
         headers=internal,
     )
     assert slots.status_code == 200
@@ -956,7 +960,11 @@ def test_admin_cancel_marks_reminders_skipped(
             "patient_type": "adult",
             "is_first_visit": True,
             "start_at": start_at,
-            "consents": {"pd": True, "reminders": True},
+            "consents": {
+                "pd": True,
+                "reminders": True,
+                "telegram": True,
+            },
         },
         headers=internal,
     )
@@ -971,6 +979,7 @@ def test_admin_cancel_marks_reminders_skipped(
         )
     )
     assert {log.kind for log in logs} == {
+        NotificationKind.ADMIN_NEW_BOOKING,
         NotificationKind.CONFIRMATION,
         NotificationKind.REMINDER_24H,
         NotificationKind.REMINDER_1H,
@@ -1001,7 +1010,7 @@ def test_admin_cancel_marks_reminders_skipped(
             NotificationLog.kind == NotificationKind.CONFIRMATION,
         )
     )
-    assert confirmation.status == NotificationStatus.MOCK_PLANNED
+    assert confirmation.status == NotificationStatus.PLANNED
 
 
 def test_admin_move_reschedules_reminders_and_terminal_skips(
@@ -1010,7 +1019,7 @@ def test_admin_move_reschedules_reminders_and_terminal_skips(
     adult = service_id(db_session, "consultation-adult-primary")
     slots = client.get(
         "/public/slots",
-        params={"date": DAY.isoformat(), "service_id": adult},
+        params={"date": DAY2.isoformat(), "service_id": adult},
         headers=internal,
     )
     assert slots.status_code == 200
@@ -1025,7 +1034,11 @@ def test_admin_move_reschedules_reminders_and_terminal_skips(
             "patient_type": "adult",
             "is_first_visit": True,
             "start_at": start_at,
-            "consents": {"pd": True, "reminders": True},
+            "consents": {
+                "pd": True,
+                "reminders": True,
+                "telegram": True,
+            },
         },
         headers=internal,
     )
@@ -1042,7 +1055,7 @@ def test_admin_move_reschedules_reminders_and_terminal_skips(
 
     moved = client.patch(
         f"/admin/appointments/{appointment.id}",
-        json={"start_at": at(DAY, "12:00")},
+        json={"start_at": at(DAY2, "12:00")},
         headers=owner_headers,
     )
     assert moved.status_code == 200, moved.text
@@ -1059,7 +1072,7 @@ def test_admin_move_reschedules_reminders_and_terminal_skips(
         )
     )
     target_start = to_utc(
-        datetime.combine(DAY, time(12, 0), tzinfo=MSK)
+        datetime.combine(DAY2, time(12, 0), tzinfo=MSK)
     )
     by_kind = {log.kind: log for log in reminders}
     assert to_utc(by_kind[NotificationKind.REMINDER_24H].scheduled_at) == (
@@ -1104,7 +1117,7 @@ def test_admin_no_show_marks_planned_reminders_skipped(
     adult = service_id(db_session, "consultation-adult-primary")
     slots = client.get(
         "/public/slots",
-        params={"date": DAY.isoformat(), "service_id": adult},
+        params={"date": DAY2.isoformat(), "service_id": adult},
         headers=internal,
     )
     start_at = slots.json()["slots"][0]
@@ -1118,7 +1131,11 @@ def test_admin_no_show_marks_planned_reminders_skipped(
             "patient_type": "adult",
             "is_first_visit": True,
             "start_at": start_at,
-            "consents": {"pd": True, "reminders": True},
+            "consents": {
+                "pd": True,
+                "reminders": True,
+                "telegram": True,
+            },
         },
         headers=internal,
     )
@@ -1269,6 +1286,16 @@ def test_schedule_exceptions_crud(client, db_session, owner_headers):
         headers=owner_headers,
     )
     assert invalid.status_code == 422
+
+    partial = client.post(
+        "/admin/schedule/exceptions",
+        json={
+            "date": (DAY2 + timedelta(days=2)).isoformat(),
+            "start_time": "12:00:00",
+        },
+        headers=owner_headers,
+    )
+    assert partial.status_code == 422
 
     assert client.delete(
         f"/admin/schedule/exceptions/{exception_id}", headers=owner_headers
@@ -1500,10 +1527,24 @@ def test_notifications_log_has_no_pii(client, db_session, owner_headers):
         "scheduled_at",
         "payload_preview",
         "created_at",
+        "sent_at",
+        "failed_at",
+        "attempts",
+        "provider_message_id",
+        "error",
     }
     assert item["appointment_date"] == DAY.isoformat()
-    assert item["kind"] == "confirmation"
-    assert item["status"] == "mock_planned"
+    assert item["channel"] == "telegram"
+    assert item["kind"] == "admin_new_booking"
+    assert item["status"] == "planned"
+    assert item["attempts"] == 0
+    assert item["sent_at"] is None
+    assert item["failed_at"] is None
+    assert item["provider_message_id"] is None
+    assert item["error"] is None
+    assert "chat_id" not in item
+    assert "Секретный Пациент" not in (item["payload_preview"] or "")
+    assert "+79007654321" not in (item["payload_preview"] or "")
 
     body_text = json.dumps(items, ensure_ascii=False)
     assert "Секретный Пациент" not in body_text

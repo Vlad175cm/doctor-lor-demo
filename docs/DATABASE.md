@@ -21,7 +21,8 @@
 | `schedule_exceptions` | закрытые дни/интервалы |
 | `appointments` | записи |
 | `consent_logs` | согласия ПД/напоминаний |
-| `notification_logs` | mock-журнал SMS/email/MAX |
+| `notification_logs` | журнал Telegram-уведомлений (и legacy mock-строки) |
+| `telegram_bindings` | привязка телефон → Telegram chat_id, одноразовый токен (SHA-256), срок, согласие |
 | `site_contents` | редактируемый контент |
 | `admin_users` | администраторы |
 | `login_attempts` | rate limit |
@@ -44,7 +45,7 @@
 Сначала останови API, чтобы не было блокировки:
 
 ```bash
-cd /home/vlad/doctor-lor-13.12.2026
+cd /home/vlad/doctor-lor-12.2026
 # PID API лежит в /tmp/opencode/lor-api.pid, если запускали через наши команды
 kill "$(cat /tmp/opencode/lor-api.pid)" 2>/dev/null || true
 
@@ -56,7 +57,7 @@ cp api/local.db "/tmp/opencode/local-$(date +%Y%m%d-%H%M%S).db"
 Очистка через Python (sqlite3 CLI может быть не установлен):
 
 ```bash
-cd /home/vlad/doctor-lor-13.12.2026
+cd /home/vlad/doctor-lor-12.2026
 python3 - <<'PY'
 import sqlite3
 con = sqlite3.connect('api/local.db')
@@ -64,6 +65,7 @@ con.execute('PRAGMA foreign_keys=OFF')
 for table in (
     'notification_logs', 'consent_logs', 'appointments',
     'schedule_exceptions', 'audit_logs', 'login_attempts',
+    'telegram_bindings',
 ):
     con.execute(f'DELETE FROM {table}')
 con.execute("DELETE FROM admin_users WHERE username <> 'lyzlov'")
@@ -76,10 +78,10 @@ PY
 Запустить API снова:
 
 ```bash
-cd /home/vlad/doctor-lor-13.12.2026
+cd /home/vlad/doctor-lor-12.2026
 set -a && . ./.env && set +a
 export APP_ENV=development
-export DATABASE_URL="sqlite+pysqlite:////home/vlad/doctor-lor-13.12.2026/api/local.db"
+export DATABASE_URL="sqlite+pysqlite:////home/vlad/doctor-lor-12.2026/api/local.db"
 cd api
 nohup ../.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 \
   > /tmp/opencode/lor-api.log 2>&1 &
@@ -104,7 +106,7 @@ PY
 ### Полный сброс локальной базы
 
 ```bash
-cd /home/vlad/doctor-lor-13.12.2026/api
+cd /home/vlad/doctor-lor-12.2026/api
 rm -f local.db
 export APP_ENV=development
 export DATABASE_URL="sqlite+pysqlite:///./local.db"
@@ -127,6 +129,7 @@ DELETE FROM appointments;
 DELETE FROM schedule_exceptions;
 DELETE FROM audit_logs;
 DELETE FROM login_attempts;
+DELETE FROM telegram_bindings;
 DELETE FROM admin_users WHERE username <> 'lyzlov';
 COMMIT;
 ```
@@ -158,6 +161,8 @@ DEMO_ADMIN_PASSWORD='...' python -m app.seed
 - Восстановление локально: остановить API, заменить `api/local.db` копией, запустить API.
 
 ## 7. Миграции
+
+Актуальная голова — `0003_telegram_notifications` (Telegram-привязки, поля доставки, новые enum-значения). На Neon после деплоя кода: `cd api && alembic upgrade head`; проверить `alembic current`. Downgrade `0002` удаляет строки с новыми enum-значениями и таблицу `telegram_bindings` — только после бэкапа.
 
 ```bash
 cd api

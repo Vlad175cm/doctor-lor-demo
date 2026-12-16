@@ -1,14 +1,30 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from "react";
 import { AdminApiError, adminRequest } from "@/lib/admin-client";
+import {
+  applyAdminDataSet,
+  beginAdminLoad,
+  createAdminDataState,
+  failAdminLoad,
+  finishAdminLoad,
+  selectAdminDataView,
+  type AdminDataState,
+} from "@/lib/admin-data";
 import type { AdminRole, AppointmentStatus } from "@/lib/admin-types";
 import { statusLabels, statusTone } from "@/lib/admin-format";
 
 export function useAdminData<T>(path: string, reloadKey = 0) {
-  const [data, setData] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [state, setState] = useState<AdminDataState<T>>(() =>
+    createAdminDataState(path),
+  );
   const [version, setVersion] = useState(0);
 
   const reload = useCallback(() => {
@@ -18,28 +34,29 @@ export function useAdminData<T>(path: string, reloadKey = 0) {
   useEffect(() => {
     let cancelled = false;
 
+    setState((previous) => beginAdminLoad(previous, path));
+
     async function load() {
       await Promise.resolve();
       if (cancelled) return;
-      setLoading(true);
-      setError(null);
 
       try {
         const result = await adminRequest<T>(path);
         if (!cancelled) {
-          setData(result);
-          setError(null);
+          setState((previous) => finishAdminLoad(previous, path, result));
         }
       } catch (caught: unknown) {
         if (!cancelled) {
-          setError(
-            caught instanceof AdminApiError
-              ? caught.message
-              : "Не удалось загрузить данные. Попробуйте ещё раз.",
+          setState((previous) =>
+            failAdminLoad(
+              previous,
+              path,
+              caught instanceof AdminApiError
+                ? caught.message
+                : "Не удалось загрузить данные. Попробуйте ещё раз.",
+            ),
           );
         }
-      } finally {
-        if (!cancelled) setLoading(false);
       }
     }
 
@@ -50,7 +67,22 @@ export function useAdminData<T>(path: string, reloadKey = 0) {
     };
   }, [path, version, reloadKey]);
 
-  return { data, setData, error, loading, reload };
+  const setData = useCallback<Dispatch<SetStateAction<T | null>>>(
+    (action) => {
+      setState((previous) => applyAdminDataSet(previous, path, action));
+    },
+    [path],
+  );
+
+  const view = selectAdminDataView(state, path);
+
+  return {
+    data: view.data,
+    setData,
+    error: view.error,
+    loading: view.loading,
+    reload,
+  };
 }
 
 export function AdminPageHeader({

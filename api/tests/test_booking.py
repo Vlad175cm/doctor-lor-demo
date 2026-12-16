@@ -5,7 +5,7 @@ from __future__ import annotations
 import calendar
 import hashlib
 import inspect
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -20,9 +20,11 @@ from app.models import (
     AppointmentStatus,
     ConsentLog,
     ConsentType,
+    NotificationChannel,
     NotificationKind,
     NotificationLog,
     NotificationStatus,
+    ScheduleException,
     Service,
 )
 from app.routers.public import _one_month_before
@@ -34,9 +36,10 @@ INTERNAL_TOKEN = "test-internal-token"
 
 @pytest.fixture()
 def internal(monkeypatch) -> dict[str, str]:
-    """Детерминированный токен и выключенные уведомления."""
+    """Детерминированный токен и выключенная Telegram-отправка."""
     monkeypatch.setattr(settings, "api_internal_token", INTERNAL_TOKEN)
-    monkeypatch.setattr(settings, "notifications_enabled", False)
+    monkeypatch.setattr(settings, "telegram_enabled", False)
+    monkeypatch.setattr(settings, "telegram_bot_token", "")
     return {"X-Internal-Token": INTERNAL_TOKEN}
 
 
@@ -49,6 +52,17 @@ def next_workday() -> date:
 
 
 DAY = next_workday()
+
+
+def _future_workday() -> date:
+    """Рабочий день через несколько суток: напоминания за 24ч/1ч в будущем."""
+    day = datetime.now(MSK).date() + timedelta(days=4)
+    while day.weekday() > 4:
+        day += timedelta(days=1)
+    return day
+
+
+FUTURE_DAY = _future_workday()
 
 
 def months_before(day: date, months: int) -> date:
@@ -136,6 +150,97 @@ def test_slots_are_moscow_aware_and_exclude_lunch(
     assert "13:00" not in starts
     assert "13:10" not in starts
     assert "13:20" in starts
+
+
+def test_slots_response_includes_all_slots_and_day_closed(
+    client, seeded, db_session, internal
+):
+    adult = service_id(db_session, "consultation-adult-primary")
+    response = get_slots(client, internal, adult)
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["day_closed"] is False
+    assert body["all_slots"]
+    for option in body["all_slots"]:
+        assert set(option) == {"start_at", "available", "reason"}
+        assert option["available"] is (option["reason"] is None)
+        assert datetime.fromisoformat(option["start_at"]).utcoffset() == (
+            timedelta(hours=3)
+        )
+    assert body["slots"] == [
+        item["start_at"] for item in body["all_slots"] if item["available"]
+    ]
+
+
+def test_slots_mark_booked_options(client, seeded, db_session, internal):
+    adult = service_id(db_session, "consultation-adult-primary")
+    start_at = first_slot(client, internal, adult)
+    booked = book(client, internal, payload(adult, start_at))
+    assert booked.status_code == 201, booked.text
+
+    response = get_slots(client, internal, adult)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    start = datetime.fromisoformat(start_at)
+    by_start = {
+        datetime.fromisoformat(item["start_at"]): item
+        for item in body["all_slots"]
+    }
+    for offset in (0, 10, 20):
+        option = by_start[start + timedelta(minutes=offset)]
+        assert option["available"] is False
+        assert option["reason"] == "booked"
+
+    assert by_start[start + timedelta(minutes=30)]["available"] is True
+    assert start_at not in body["slots"]
+
+
+def test_slots_exception_blocks_interval(client, seeded, db_session, internal):
+    adult = service_id(db_session, "consultation-adult-primary")
+    db_session.add(
+        ScheduleException(
+            date=DAY,
+            start_time=time(12, 0),
+            end_time=time(15, 0),
+            is_closed=False,
+        )
+    )
+    db_session.commit()
+
+    response = get_slots(client, internal, adult)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    by_time = {
+        datetime.fromisoformat(item["start_at"]).strftime("%H:%M"): item
+        for item in body["all_slots"]
+    }
+
+    assert by_time["10:00"]["available"] is True
+    assert by_time["11:30"]["available"] is True
+    for hhmm in ("11:40", "12:00", "13:00", "14:30", "14:50"):
+        assert by_time[hhmm]["available"] is False
+        assert by_time[hhmm]["reason"] == "exception"
+    assert by_time["15:00"]["available"] is True
+    assert by_time["15:00"]["reason"] is None
+
+
+def test_slots_closed_exception_returns_day_closed(
+    client, seeded, db_session, internal
+):
+    adult = service_id(db_session, "consultation-adult-primary")
+    db_session.add(
+        ScheduleException(date=DAY, is_closed=True, reason="Отпуск")
+    )
+    db_session.commit()
+
+    response = get_slots(client, internal, adult)
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "slots": [],
+        "all_slots": [],
+        "day_closed": True,
+    }
 
 
 def test_non_bookable_service_is_rejected(
@@ -504,7 +609,11 @@ def test_slots_accept_start_year_boundaries(
     )
 
     assert response.status_code == 200, response.text
-    assert response.json() == {"slots": []}
+    body = response.json()
+    assert body["slots"] == []
+    assert body["day_closed"] is False
+    assert body["all_slots"]
+    assert all(option["available"] is False for option in body["all_slots"])
 
 
 def test_booking_rejects_lunch_past_and_horizon(
@@ -554,9 +663,10 @@ def test_booking_rejects_overlapping_different_start(
     assert count(db_session, Appointment) == 1
 
 
-def test_booking_creates_consents_and_mock_notifications(
-    client, seeded, db_session, internal
+def test_booking_creates_consents_and_admin_notification(
+    client, seeded, db_session, internal, monkeypatch
 ):
+    monkeypatch.setattr(settings, "telegram_admin_chat_id", -5309809779)
     adult = service_id(db_session, "consultation-adult-primary")
     start_at = first_slot(client, internal, adult)
 
@@ -575,26 +685,81 @@ def test_booking_creates_consents_and_mock_notifications(
     assert {item.consent_type for item in consents} == {
         ConsentType.PD,
         ConsentType.REMINDERS,
+        ConsentType.TELEGRAM,
     }
-    assert all(item.granted is True for item in consents)
     assert all(item.document_version == "demo-2026-12-13" for item in consents)
     assert all(item.ip_hash for item in consents)
     assert all(item.user_agent for item in consents)
+    by_type = {item.consent_type: item for item in consents}
+    assert by_type[ConsentType.PD].granted is True
+    assert by_type[ConsentType.REMINDERS].granted is True
+    assert by_type[ConsentType.TELEGRAM].granted is False
 
     logs = db_session.scalars(
         select(NotificationLog).where(
             NotificationLog.appointment_id == appointment.id
         )
     ).all()
+    assert len(logs) == 1
+    log = logs[0]
+    assert log.kind == NotificationKind.ADMIN_NEW_BOOKING
+    assert log.channel == NotificationChannel.TELEGRAM
+    assert log.status == NotificationStatus.PLANNED
+    assert log.scheduled_at is not None
+    assert log.attempts == 0
+    assert log.recipient_chat_id == -5309809779
+    assert log.payload_preview.startswith("Новая запись:")
+    assert "Тестовый Пациент" not in log.payload_preview
+    assert "+79001234567" not in log.payload_preview
+
+
+def test_booking_with_telegram_consent_plans_patient_messages(
+    client, seeded, db_session, internal
+):
+    adult = service_id(db_session, "consultation-adult-primary")
+    start_at = first_slot(client, internal, adult, FUTURE_DAY)
+
+    response = book(
+        client,
+        internal,
+        payload(
+            adult,
+            start_at,
+            consents={"pd": True, "reminders": False, "telegram": True},
+        ),
+    )
+
+    assert response.status_code == 201, response.text
+    appointment = db_session.scalar(
+        select(Appointment).where(
+            Appointment.public_id == UUID(response.json()["public_id"])
+        )
+    )
+    consents = db_session.scalars(
+        select(ConsentLog).where(ConsentLog.appointment_id == appointment.id)
+    ).all()
+    by_type = {item.consent_type: item for item in consents}
+    assert by_type[ConsentType.REMINDERS].granted is False
+    assert by_type[ConsentType.TELEGRAM].granted is True
+
+    logs = list(
+        db_session.scalars(
+            select(NotificationLog).where(
+                NotificationLog.appointment_id == appointment.id
+            )
+        )
+    )
     assert {item.kind for item in logs} == {
+        NotificationKind.ADMIN_NEW_BOOKING,
         NotificationKind.CONFIRMATION,
         NotificationKind.REMINDER_24H,
         NotificationKind.REMINDER_1H,
     }
-    assert len(logs) == 3
-    assert all(item.status == NotificationStatus.MOCK_PLANNED for item in logs)
+    assert len(logs) == 4
+    assert all(item.channel == NotificationChannel.TELEGRAM for item in logs)
+    assert all(item.status == NotificationStatus.PLANNED for item in logs)
+    assert all(item.attempts == 0 for item in logs)
     assert all(item.scheduled_at is not None for item in logs)
-    assert all(item.payload_preview for item in logs)
 
     by_kind = {item.kind: item for item in logs}
     start_utc = to_utc(appointment.start_at)
@@ -604,12 +769,28 @@ def test_booking_creates_consents_and_mock_notifications(
     assert to_utc(by_kind[NotificationKind.REMINDER_1H].scheduled_at) == (
         start_utc - timedelta(hours=1)
     )
+    assert by_kind[NotificationKind.CONFIRMATION].payload_preview.startswith(
+        "Подтверждение:"
+    )
+    assert by_kind[NotificationKind.REMINDER_24H].payload_preview.startswith(
+        "Напоминание за 24 часа:"
+    )
+    assert by_kind[NotificationKind.REMINDER_1H].payload_preview.startswith(
+        "Напоминание за 1 час:"
+    )
+    assert by_kind[NotificationKind.ADMIN_NEW_BOOKING].payload_preview.startswith(
+        "Новая запись:"
+    )
+    for item in logs:
+        assert item.payload_preview
+        assert "Тестовый Пациент" not in item.payload_preview
+        assert "+79001234567" not in item.payload_preview
 
 
 def test_booking_without_reminder_consent(
     client, seeded, db_session, internal
 ):
-    """Отказ от напоминаний доказуем: строка granted=False, напоминаний нет."""
+    """Отказ от согласий доказуем: строки granted=False, пациенту не шлём."""
     adult = service_id(db_session, "consultation-adult-primary")
     start_at = first_slot(client, internal, adult)
 
@@ -632,13 +813,14 @@ def test_booking_without_reminder_consent(
     by_type = {item.consent_type: item for item in consents}
     assert by_type[ConsentType.PD].granted is True
     assert by_type[ConsentType.REMINDERS].granted is False
+    assert by_type[ConsentType.TELEGRAM].granted is False
 
     logs = db_session.scalars(
         select(NotificationLog).where(
             NotificationLog.appointment_id == appointment.id
         )
     ).all()
-    assert {item.kind for item in logs} == {NotificationKind.CONFIRMATION}
+    assert {item.kind for item in logs} == {NotificationKind.ADMIN_NEW_BOOKING}
     assert len(logs) == 1
 
 
@@ -669,7 +851,7 @@ def test_consent_records_forwarded_client_metadata(
     expected_hash = hashlib.sha256(
         f"consent:{settings.jwt_secret}:203.0.113.7".encode()
     ).hexdigest()
-    assert len(consents) == 2
+    assert len(consents) == 3
     assert all(item.ip_hash == expected_hash for item in consents)
     assert all(item.user_agent == "TrustedProxy/1.0" for item in consents)
 
@@ -739,8 +921,16 @@ def test_cancel_marks_planned_reminders_skipped(
     client, seeded, db_session, internal
 ):
     adult = service_id(db_session, "consultation-adult-primary")
-    start_at = first_slot(client, internal, adult)
-    public_id = book(client, internal, payload(adult, start_at)).json()["public_id"]
+    start_at = first_slot(client, internal, adult, FUTURE_DAY)
+    public_id = book(
+        client,
+        internal,
+        payload(
+            adult,
+            start_at,
+            consents={"pd": True, "reminders": False, "telegram": True},
+        ),
+    ).json()["public_id"]
 
     response = client.post(
         f"/public/appointments/{public_id}/cancel", headers=internal
@@ -757,7 +947,10 @@ def test_cancel_marks_planned_reminders_skipped(
     ).all()
     by_kind = {item.kind: item for item in logs}
     assert by_kind[NotificationKind.CONFIRMATION].status == (
-        NotificationStatus.MOCK_PLANNED
+        NotificationStatus.PLANNED
+    )
+    assert by_kind[NotificationKind.ADMIN_NEW_BOOKING].status == (
+        NotificationStatus.PLANNED
     )
     assert by_kind[NotificationKind.REMINDER_24H].status == (
         NotificationStatus.SKIPPED
@@ -849,16 +1042,43 @@ def test_get_unknown_appointment_returns_404(client, seeded, internal):
     assert response.status_code == 404
 
 
-def test_notifications_enabled_still_does_not_send(
+def test_telegram_disabled_dispatch_keeps_planned_and_sends_nothing(
     client, seeded, db_session, internal, monkeypatch
 ):
-    monkeypatch.setattr(settings, "notifications_enabled", True)
-    adult = service_id(db_session, "consultation-adult-primary")
-    start_at = first_slot(client, internal, adult)
+    monkeypatch.setattr(settings, "telegram_enabled", False)
+    monkeypatch.setattr(settings, "telegram_bot_token", "configured-token")
+    calls = []
 
-    response = book(client, internal, payload(adult, start_at))
+    def fake_send(chat_id, text):
+        calls.append((chat_id, text))
+        raise AssertionError("send_fn must not be called when disabled")
+
+    adult = service_id(db_session, "consultation-adult-primary")
+    start_at = first_slot(client, internal, adult, FUTURE_DAY)
+
+    response = book(
+        client,
+        internal,
+        payload(
+            adult,
+            start_at,
+            consents={"pd": True, "reminders": False, "telegram": True},
+        ),
+    )
 
     assert response.status_code == 201, response.text
+    summary = notifications_module.dispatch_due_notifications(
+        db_session, send_fn=fake_send
+    )
+    assert (
+        summary.sent,
+        summary.skipped,
+        summary.failed,
+        summary.retried,
+    ) == (0, 0, 0, 0)
+    assert calls == []
+
     logs = db_session.scalars(select(NotificationLog)).all()
-    assert len(logs) == 3
-    assert all(item.status == NotificationStatus.SKIPPED for item in logs)
+    assert len(logs) == 4
+    assert all(item.status == NotificationStatus.PLANNED for item in logs)
+    assert all(item.attempts == 0 for item in logs)

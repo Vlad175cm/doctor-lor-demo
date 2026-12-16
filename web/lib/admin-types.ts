@@ -81,9 +81,20 @@ export type ContentEntry = {
   updated_at: string;
 };
 
-export type NotificationChannel = "sms" | "email" | "max";
-export type NotificationKind = "confirmation" | "reminder_24h" | "reminder_1h";
-export type NotificationStatus = "mock_planned" | "mock_sent" | "skipped";
+export type NotificationChannel = "sms" | "email" | "max" | "telegram";
+export type NotificationKind =
+  | "confirmation"
+  | "reminder_24h"
+  | "reminder_1h"
+  | "admin_new_booking";
+export type NotificationStatus =
+  | "planned"
+  | "sending"
+  | "sent"
+  | "failed"
+  | "mock_planned"
+  | "mock_sent"
+  | "skipped";
 
 export type AdminNotification = {
   id: number;
@@ -95,6 +106,11 @@ export type AdminNotification = {
   scheduled_at: string | null;
   payload_preview: string | null;
   created_at: string;
+  sent_at: string | null;
+  failed_at: string | null;
+  attempts: number;
+  provider_message_id: string | null;
+  error: string | null;
 };
 
 export type AuditEntry = {

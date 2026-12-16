@@ -93,7 +93,7 @@ type SubmittedPayload = {
   guardian_name?: string;
   is_first_visit: boolean;
   start_at: string;
-  consents: { pd: boolean; reminders: boolean };
+  consents: { pd: boolean; reminders: boolean; telegram: boolean };
 };
 
 function isoDaysAgo(days: number): string {
@@ -130,7 +130,12 @@ async function mockSlots(
   {
     expectedDate = SLOT_DATE,
     onRequest,
-  }: { expectedDate?: string; onRequest?: (request: SlotRequest) => void } = {},
+    response,
+  }: {
+    expectedDate?: string;
+    onRequest?: (request: SlotRequest) => void;
+    response?: (date: string) => unknown;
+  } = {},
 ) {
   await page.route("**/api/public/slots*", (route) => {
     const url = new URL(route.request().url());
@@ -142,16 +147,20 @@ async function mockSlots(
     expect(serviceId, "slots service_id query").toBeGreaterThan(0);
     onRequest?.({ date, serviceId });
 
+    const body = response
+      ? response(date)
+      : {
+          slots: [
+            `${date}T10:00:00+03:00`,
+            `${date}T10:30:00+03:00`,
+            `${date}T11:00:00+03:00`,
+          ],
+        };
+
     return route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({
-        slots: [
-          `${date}T10:00:00+03:00`,
-          `${date}T10:30:00+03:00`,
-          `${date}T11:00:00+03:00`,
-        ],
-      }),
+      body: JSON.stringify(body),
     });
   });
 }
@@ -241,7 +250,7 @@ test.describe("booking", () => {
       patient_type: "adult",
       is_first_visit: true,
       start_at: SLOTS[0],
-      consents: { pd: true, reminders: false },
+      consents: { pd: true, reminders: false, telegram: false },
     });
     expect(submitted[0]).not.toHaveProperty("patient_birth_date");
     expect(submitted[0]).not.toHaveProperty("guardian_name");
@@ -542,5 +551,361 @@ test.describe("booking", () => {
       "href",
       PHONE_HREF,
     );
+  });
+
+  test("shows unavailable slots disabled with reasons and keeps the cutoff boundary usable", async ({
+    page,
+  }) => {
+    await mockServices(page);
+    await mockSlots(page, {
+      response: (date) => ({
+        slots: [`${date}T10:30:00+03:00`, `${date}T15:00:00+03:00`],
+        all_slots: [
+          { start_at: `${date}T09:30:00+03:00`, available: false, reason: "past" },
+          { start_at: `${date}T10:00:00+03:00`, available: false, reason: "booked" },
+          { start_at: `${date}T10:30:00+03:00`, available: true, reason: null },
+          { start_at: `${date}T11:00:00+03:00`, available: false, reason: "lunch" },
+          { start_at: `${date}T13:00:00+03:00`, available: false, reason: "cutoff" },
+          { start_at: `${date}T14:50:00+03:00`, available: false, reason: "cutoff" },
+          { start_at: `${date}T15:00:00+03:00`, available: true, reason: null },
+          { start_at: `${date}T16:00:00+03:00`, available: false, reason: "horizon" },
+          { start_at: `${date}T16:10:00+03:00`, available: false, reason: "exception" },
+        ],
+        day_closed: false,
+      }),
+    });
+
+    await page.goto("/zapis");
+
+    const expectedDisabled: [string, string][] = [
+      ["09:30 — Время прошло", "Время прошло"],
+      ["10:00 — Занято", "Занято"],
+      ["11:00 — Обед", "Обед"],
+      ["13:00 — Нельзя записаться менее чем за 2 часа", "Нельзя записаться менее чем за 2 часа"],
+      ["14:50 — Нельзя записаться менее чем за 2 часа", "Нельзя записаться менее чем за 2 часа"],
+      ["16:00 — Далеко от текущей даты", "Далеко от текущей даты"],
+      ["16:10 — Недоступно", "Недоступно"],
+    ];
+
+    for (const [name, title] of expectedDisabled) {
+      const button = page.getByRole("button", { name });
+      await expect(button).toBeDisabled();
+      await expect(button).toHaveAttribute("aria-disabled", "true");
+      await expect(button).toHaveAttribute("title", title);
+      await expect(button).toHaveClass(/line-through/);
+    }
+
+    const booked = page.getByRole("button", { name: "10:00 — Занято" });
+    await booked.dispatchEvent("click");
+    const enabledSlot = page.getByRole("button", { name: "15:00", exact: true });
+    await expect(enabledSlot).toBeEnabled();
+    await expect(enabledSlot).toHaveAttribute("aria-pressed", "false");
+
+    await page.getByLabel("ФИО пациента").fill("Иванов Иван Иванович");
+    await page.locator("#booking-phone").fill("8 (900) 000-00-00");
+    await page.getByLabel("Даю согласие на обработку персональных данных").check();
+    const submit = page.getByRole("button", { name: "Записаться на приём" });
+    await expect(submit).toBeDisabled();
+
+    await enabledSlot.click();
+    await expect(enabledSlot).toHaveAttribute("aria-pressed", "true");
+    await expect(submit).toBeEnabled();
+  });
+
+  test("shows the closed-day block instead of slots", async ({ page }) => {
+    await mockServices(page);
+    await mockSlots(page, {
+      response: () => ({ slots: [], all_slots: [], day_closed: true }),
+    });
+
+    await page.goto("/zapis");
+
+    await expect(
+      page.getByText("Кабинет не работает в этот день", { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText(/Нет свободного времени на этот день/)).toHaveCount(0);
+    await expect(page.getByText("Время указано по Москве.")).toHaveCount(0);
+  });
+
+  test("keeps the empty-day message when an open day has no slots", async ({ page }) => {
+    await mockServices(page);
+    await mockSlots(page, {
+      response: () => ({ slots: [], all_slots: [], day_closed: false }),
+    });
+
+    await page.goto("/zapis");
+
+    await expect(page.getByText(/Нет свободного времени на этот день/)).toBeVisible();
+    await expect(
+      page.getByText("Кабинет не работает в этот день", { exact: true }),
+    ).toHaveCount(0);
+  });
+
+  test("clears the selected time when a slot becomes unavailable after a conflict reload", async ({
+    page,
+  }) => {
+    await mockServices(page);
+    let slotBecameBooked = false;
+    await mockSlots(page, {
+      response: (date) =>
+        slotBecameBooked
+          ? {
+              slots: [`${date}T10:30:00+03:00`],
+              all_slots: [
+                { start_at: `${date}T10:00:00+03:00`, available: false, reason: "booked" },
+                { start_at: `${date}T10:30:00+03:00`, available: true, reason: null },
+              ],
+              day_closed: false,
+            }
+          : {
+              slots: [`${date}T10:00:00+03:00`],
+              all_slots: [
+                { start_at: `${date}T10:00:00+03:00`, available: true, reason: null },
+              ],
+              day_closed: false,
+            },
+    });
+    await page.route("**/api/public/appointments", (route) => {
+      slotBecameBooked = true;
+      return route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ detail: "Slot is already booked" }),
+      });
+    });
+
+    await page.goto("/zapis");
+    await fillAdult(page);
+    const submit = page.getByRole("button", { name: "Записаться на приём" });
+    await expect(submit).toBeEnabled();
+    await submit.click();
+
+    await expect(
+      page.locator('[role="alert"]').filter({ hasText: "Это время уже заняли" }),
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "10:00 — Занято" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "10:30", exact: true })).toBeEnabled();
+    await expect(submit).toBeDisabled();
+  });
+
+  test("connects Telegram with consent and phone, shows the deep link and submits the consent", async ({
+    page,
+  }) => {
+    await mockServices(page);
+    await mockSlots(page);
+
+    const linkRequests: Record<string, unknown>[] = [];
+    await page.route("**/api/public/telegram/link", async (route) => {
+      linkRequests.push(route.request().postDataJSON() as Record<string, unknown>);
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          deep_link: "https://t.me/doctorlorPZ_bot?start=abc123",
+          expires_at: "2026-12-16T12:30:00+03:00",
+        }),
+      });
+    });
+
+    const submitted: SubmittedPayload[] = [];
+    await page.route("**/api/public/appointments", async (route) => {
+      submitted.push(route.request().postDataJSON() as SubmittedPayload);
+      await route.fulfill({
+        status: 201,
+        contentType: "application/json",
+        body: JSON.stringify(ADULT_APPOINTMENT),
+      });
+    });
+
+    await page.goto("/zapis");
+
+    const consent = page.getByLabel(
+      "Согласен получать подтверждение и напоминания о записи в Telegram",
+    );
+    const linkButton = page.getByRole("button", { name: "Подключить Telegram" });
+    await expect(consent).not.toBeChecked();
+    await expect(linkButton).toBeDisabled();
+
+    await consent.check();
+    await expect(linkButton).toBeDisabled();
+    await page.locator("#booking-phone").fill("8 (900) 000-00-00");
+    await expect(linkButton).toBeEnabled();
+
+    await linkButton.click();
+    await expect.poll(() => linkRequests).toEqual([
+      { phone: "+79000000000", consent: true },
+    ]);
+
+    const deepLink = page.getByRole("link", { name: "Открыть бота и нажать Start" });
+    await expect(deepLink).toHaveAttribute(
+      "href",
+      "https://t.me/doctorlorPZ_bot?start=abc123",
+    );
+    await expect(deepLink).toHaveAttribute("target", "_blank");
+    await expect(deepLink).toHaveAttribute("rel", "noopener noreferrer");
+
+    await page.locator("#booking-phone").fill("8 (900) 000-00-01");
+    await expect(deepLink).toHaveCount(0);
+    await page.locator("#booking-phone").fill("8 (900) 000-00-00");
+
+    await page.getByLabel("ФИО пациента").fill("Иванов Иван Иванович");
+    await page.getByRole("button", { name: "10:00", exact: true }).click();
+    await page.getByLabel("Даю согласие на обработку персональных данных").check();
+    await page.getByRole("button", { name: "Записаться на приём" }).click();
+
+    await expect(page.getByTestId("booking-confirmation")).toBeVisible();
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].consents).toEqual({
+      pd: true,
+      reminders: false,
+      telegram: true,
+    });
+
+    await page.getByRole("button", { name: "Записаться ещё" }).click();
+    await expect(
+      page.getByLabel("Согласен получать подтверждение и напоминания о записи в Telegram"),
+    ).not.toBeChecked();
+    await expect(
+      page.getByRole("link", { name: "Открыть бота и нажать Start" }),
+    ).toHaveCount(0);
+  });
+
+  test("clears the Telegram deep link when consent is unchecked", async ({ page }) => {
+    await mockServices(page);
+    await mockSlots(page);
+    await page.route("**/api/public/telegram/link", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          deep_link: "https://t.me/doctorlorPZ_bot?start=abc123",
+          expires_at: "2026-12-16T12:30:00+03:00",
+        }),
+      }),
+    );
+
+    await page.goto("/zapis");
+    const consent = page.getByLabel(
+      "Согласен получать подтверждение и напоминания о записи в Telegram",
+    );
+    await page.locator("#booking-phone").fill("8 (900) 000-00-00");
+    await consent.check();
+    await page.getByRole("button", { name: "Подключить Telegram" }).click();
+
+    const deepLink = page.getByRole("link", { name: "Открыть бота и нажать Start" });
+    await expect(deepLink).toBeVisible();
+
+    await consent.uncheck();
+    await expect(deepLink).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Подключить Telegram" })).toBeDisabled();
+
+    await consent.check();
+    await expect(page.getByRole("link", { name: "Открыть бота и нажать Start" })).toHaveCount(0);
+  });
+
+  test("ignores a Telegram link response after consent is unchecked while loading", async ({
+    page,
+  }) => {
+    await mockServices(page);
+    await mockSlots(page);
+
+    let releaseRoute: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseRoute = resolve;
+    });
+    let started = false;
+    let fulfilled = false;
+    await page.route("**/api/public/telegram/link", async (route) => {
+      started = true;
+      await gate;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          deep_link: "https://t.me/doctorlorPZ_bot?start=inflight",
+          expires_at: "2026-12-16T12:30:00+03:00",
+        }),
+      });
+      fulfilled = true;
+    });
+
+    await page.goto("/zapis");
+    const consent = page.getByLabel(
+      "Согласен получать подтверждение и напоминания о записи в Telegram",
+    );
+    await page.locator("#booking-phone").fill("8 (900) 000-00-00");
+    await consent.check();
+
+    const responsePromise = page.waitForResponse((response) =>
+      response.url().includes("/api/public/telegram/link"),
+    );
+    await page.getByRole("button", { name: "Подключить Telegram" }).click();
+    await expect(page.getByRole("button", { name: "Подключаем…" })).toBeDisabled();
+    await expect.poll(() => started).toBe(true);
+
+    await consent.uncheck();
+    await expect(page.getByRole("button", { name: "Подключить Telegram" })).toBeDisabled();
+    releaseRoute?.();
+    await responsePromise;
+    await expect.poll(() => fulfilled).toBe(true);
+    await page.waitForTimeout(100);
+
+    await expect(
+      page.getByRole("link", { name: "Открыть бота и нажать Start" }),
+    ).toHaveCount(0);
+    await consent.check();
+    await expect(
+      page.getByRole("link", { name: "Открыть бота и нажать Start" }),
+    ).toHaveCount(0);
+  });
+
+  test("shows a Telegram link error without blocking booking", async ({ page }) => {
+    await mockServices(page);
+    await mockSlots(page);
+
+    await page.route("**/api/public/telegram/link", (route) =>
+      route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Telegram unavailable" }),
+      }),
+    );
+
+    const submitted: SubmittedPayload[] = [];
+    await page.route("**/api/public/appointments", async (route) => {
+      submitted.push(route.request().postDataJSON() as SubmittedPayload);
+      await route.fulfill({
+        status: 201,
+        contentType: "application/json",
+        body: JSON.stringify(ADULT_APPOINTMENT),
+      });
+    });
+
+    await page.goto("/zapis");
+    await page.locator("#booking-phone").fill("+7 900 000-00-00");
+    await page
+      .getByLabel("Согласен получать подтверждение и напоминания о записи в Telegram")
+      .check();
+    await page.getByRole("button", { name: "Подключить Telegram" }).click();
+
+    await expect(
+      page.locator('[role="alert"]').filter({ hasText: "Не удалось подключить Telegram" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("link", { name: "Открыть бота и нажать Start" }),
+    ).toHaveCount(0);
+
+    await page.getByLabel("ФИО пациента").fill("Иванов Иван Иванович");
+    await page.getByRole("button", { name: "10:00", exact: true }).click();
+    await page.getByLabel("Даю согласие на обработку персональных данных").check();
+    await page.getByRole("button", { name: "Записаться на приём" }).click();
+
+    await expect(page.getByTestId("booking-confirmation")).toBeVisible();
+    expect(submitted).toHaveLength(1);
+    expect(submitted[0].consents).toEqual({
+      pd: true,
+      reminders: false,
+      telegram: true,
+    });
   });
 });

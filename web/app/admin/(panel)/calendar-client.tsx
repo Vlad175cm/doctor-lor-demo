@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import {
   AdminCard,
   AdminPageHeader,
@@ -13,6 +13,7 @@ import {
 } from "@/components/admin/admin-ui";
 import { TimeInput } from "@/components/admin/time-input";
 import { adminRequest, AdminApiError } from "@/lib/admin-client";
+import { resolveCalendarDay } from "@/lib/admin-calendar";
 import type { AdminAppointment, ScheduleException, ScheduleTemplate } from "@/lib/admin-types";
 import {
   addDays,
@@ -22,35 +23,10 @@ import {
   formatTime,
   hhmm,
   minutesToHhmm,
-  moscowMinutes,
   toApiTime,
   todayInMoscow,
   weekdayLabels,
 } from "@/lib/admin-format";
-
-type Window = { start: number; end: number };
-
-function hmToMinutes(value: string): number {
-  const [hours, minutes] = value.split(":").map(Number);
-  return hours * 60 + minutes;
-}
-
-function subtractWindow(windows: Window[], cut: Window): Window[] {
-  const result: Window[] = [];
-  for (const window of windows) {
-    if (cut.end <= window.start || cut.start >= window.end) {
-      result.push(window);
-      continue;
-    }
-    if (cut.start > window.start) {
-      result.push({ start: window.start, end: cut.start });
-    }
-    if (cut.end < window.end) {
-      result.push({ start: cut.end, end: window.end });
-    }
-  }
-  return result.filter((window) => window.end - window.start >= 10);
-}
 
 const initialBlockForm = { start: "10:00", end: "12:00", closed: false, reason: "" };
 
@@ -70,52 +46,38 @@ export function CalendarClient({ basePath }: { basePath: string }) {
   const exceptions = useAdminData<ScheduleException[]>(exceptionsPath);
 
   const weekday = apiWeekday(date);
-  const row = template.data?.find((item) => item.weekday === weekday && item.is_active) ?? null;
+  const templateRows = template.data;
+  const appointmentRows = appointments.data;
+  const exceptionRows = exceptions.data;
+  const row = templateRows?.find((item) => item.weekday === weekday && item.is_active) ?? null;
 
-  const dayState = useMemo(() => {
-    const dayExceptions = exceptions.data ?? [];
-    if (!row) {
-      return { closed: true, open: 0, close: 0, title: "Приёма нет", free: [] as Window[] };
+  const dayAvailability = resolveCalendarDay({
+    weekday,
+    template: { data: templateRows, loading: template.loading, error: template.error },
+    appointments: {
+      data: appointmentRows,
+      loading: appointments.loading,
+      error: appointments.error,
+    },
+    exceptions: {
+      data: exceptionRows,
+      loading: exceptions.loading,
+      error: exceptions.error,
+    },
+  });
+
+  const retryDayData = () => {
+    if (dayAvailability.status !== "error") {
+      return;
     }
-
-    const open = hmToMinutes(row.start_time);
-    const close = hmToMinutes(row.end_time);
-    const closedException = dayExceptions.some((item) => item.is_closed);
-
-    let windows: Window[] = closedException ? [] : [{ start: open, end: close }];
-
-    const cuts: Window[] = [];
-    if (row.lunch_start && row.lunch_end) {
-      cuts.push({ start: hmToMinutes(row.lunch_start), end: hmToMinutes(row.lunch_end) });
+    if (dayAvailability.retry === "template") {
+      template.reload();
+    } else if (dayAvailability.retry === "appointments") {
+      appointments.reload();
+    } else {
+      exceptions.reload();
     }
-    for (const exception of dayExceptions) {
-      if (!exception.is_closed && exception.start_time && exception.end_time) {
-        cuts.push({
-          start: hmToMinutes(exception.start_time),
-          end: hmToMinutes(exception.end_time),
-        });
-      }
-    }
-    for (const appointment of appointments.data ?? []) {
-      if (appointment.status === "cancelled") continue;
-      cuts.push({
-        start: moscowMinutes(appointment.start_at),
-        end: moscowMinutes(appointment.end_at),
-      });
-    }
-
-    for (const cut of cuts) {
-      windows = subtractWindow(windows, cut);
-    }
-
-    return {
-      closed: closedException,
-      open,
-      close,
-      title: `${minutesToHhmm(open)}–${minutesToHhmm(close)}`,
-      free: windows,
-    };
-  }, [row, exceptions.data, appointments.data]);
+  };
 
   async function blockTime(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -230,13 +192,25 @@ export function CalendarClient({ basePath }: { basePath: string }) {
             Заблокировать время
           </button>
         </div>
-        <p className="admin-help mt-3">
-          {weekdayLabels[weekday]}, {formatPlainDate(date)} ·{" "}
-          {row ? `график ${dayState.title}` : "нет рабочего шаблона на этот день"}
-          {row?.lunch_start && row?.lunch_end
-            ? ` · обед ${hhmm(row.lunch_start)}–${hhmm(row.lunch_end)}`
-            : ""}
-        </p>
+        {template.error ? (
+          <div className="mt-3">
+            <ErrorBlock message={template.error} onRetry={template.reload} />
+          </div>
+        ) : template.loading || templateRows === null ? (
+          <div className="mt-3">
+            <LoadingBlock label="Загружаем расписание…" />
+          </div>
+        ) : (
+          <p className="admin-help mt-3">
+            {weekdayLabels[weekday]}, {formatPlainDate(date)} ·{" "}
+            {row
+              ? `график ${hhmm(row.start_time)}–${hhmm(row.end_time)}`
+              : "нет рабочего шаблона на этот день"}
+            {row?.lunch_start && row?.lunch_end
+              ? ` · обед ${hhmm(row.lunch_start)}–${hhmm(row.lunch_end)}`
+              : ""}
+          </p>
+        )}
       </AdminCard>
 
       {notice ? <p className="admin-success mb-4">{notice}</p> : null}
@@ -301,21 +275,21 @@ export function CalendarClient({ basePath }: { basePath: string }) {
         </AdminCard>
       ) : null}
 
-      <div className="grid gap-4 xl:grid-cols-[1.15fr_.85fr]">
-        <AdminCard>
+      <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]">
+        <AdminCard className="min-w-0">
           <div className="admin-card__head">
             <h2 className="admin-card__title">Записи на день</h2>
           </div>
 
           {appointments.error ? (
             <ErrorBlock message={appointments.error} onRetry={appointments.reload} />
-          ) : appointments.loading && !appointments.data ? (
+          ) : appointments.loading || appointmentRows === null ? (
             <LoadingBlock label="Загружаем записи…" />
-          ) : (appointments.data ?? []).length === 0 ? (
+          ) : appointmentRows.length === 0 ? (
             <EmptyBlock>На этот день записей нет.</EmptyBlock>
           ) : (
             <div className="admin-timeline">
-              {(appointments.data ?? []).map((appointment) => (
+              {appointmentRows.map((appointment) => (
                 <div
                   key={appointment.id}
                   className={`admin-appointment${
@@ -340,18 +314,25 @@ export function CalendarClient({ basePath }: { basePath: string }) {
           )}
         </AdminCard>
 
-        <div className="grid content-start gap-4">
-          <AdminCard>
+        <div className="grid min-w-0 content-start gap-4">
+          <AdminCard className="min-w-0">
             <div className="admin-card__head">
               <h2 className="admin-card__title">Свободные окна</h2>
             </div>
-            {dayState.closed ? (
+            {dayAvailability.status === "loading" ? (
+              <LoadingBlock label="Считаем свободные окна…" />
+            ) : dayAvailability.status === "error" ? (
+              <ErrorBlock
+                message={dayAvailability.error}
+                onRetry={retryDayData}
+              />
+            ) : dayAvailability.state.closed ? (
               <EmptyBlock>В этот день приёма нет.</EmptyBlock>
-            ) : dayState.free.length === 0 ? (
+            ) : dayAvailability.state.free.length === 0 ? (
               <EmptyBlock>Свободного времени не осталось.</EmptyBlock>
             ) : (
               <div className="admin-timeline">
-                {dayState.free.map((window) => (
+                {dayAvailability.state.free.map((window) => (
                   <div
                     className="admin-free-window"
                     key={`${window.start}-${window.end}`}
@@ -364,17 +345,19 @@ export function CalendarClient({ basePath }: { basePath: string }) {
             )}
           </AdminCard>
 
-          <AdminCard>
+          <AdminCard className="min-w-0">
             <div className="admin-card__head">
               <h2 className="admin-card__title">Исключения дня</h2>
             </div>
             {exceptions.error ? (
               <ErrorBlock message={exceptions.error} onRetry={exceptions.reload} />
-            ) : (exceptions.data ?? []).length === 0 ? (
+            ) : exceptions.loading || exceptionRows === null ? (
+              <LoadingBlock label="Загружаем исключения…" />
+            ) : exceptionRows.length === 0 ? (
               <EmptyBlock>Исключений нет.</EmptyBlock>
             ) : (
               <div className="admin-list">
-                {(exceptions.data ?? []).map((exception) => (
+                {exceptionRows.map((exception) => (
                   <div className="admin-list__item" key={exception.id}>
                     <span className="text-sm">
                       {exception.is_closed

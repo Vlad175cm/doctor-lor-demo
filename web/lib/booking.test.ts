@@ -2,10 +2,14 @@ import { describe, expect, it } from "vitest";
 import {
   buildDays,
   dateInTimezone,
+  formatSlotTime,
   isAtLeastOneMonthOld,
+  isTelegramDeepLink,
   normalizePhone,
+  parseSlotsPayload,
   serviceSlugFor,
   shiftMonth,
+  slotReasonLabel,
 } from "./booking";
 
 describe("normalizePhone", () => {
@@ -114,5 +118,106 @@ describe("serviceSlugFor", () => {
     expect(serviceSlugFor("child", "first")).toBe("consultation-child-primary");
     expect(serviceSlugFor("adult", "repeat")).toBe("consultation-repeat");
     expect(serviceSlugFor("child", "repeat")).toBe("consultation-repeat");
+  });
+});
+
+describe("parseSlotsPayload", () => {
+  it("parses all_slots and day_closed", () => {
+    const start = "2026-12-16T10:00:00+03:00";
+    expect(
+      parseSlotsPayload({
+        slots: [start],
+        all_slots: [
+          { start_at: start, available: true, reason: null },
+          {
+            start_at: "2026-12-16T10:10:00+03:00",
+            available: false,
+            reason: "booked",
+          },
+        ],
+        day_closed: false,
+      }),
+    ).toEqual({
+      allSlots: [
+        { start_at: start, available: true, reason: null },
+        {
+          start_at: "2026-12-16T10:10:00+03:00",
+          available: false,
+          reason: "booked",
+        },
+      ],
+      dayClosed: false,
+    });
+  });
+
+  it("falls back to legacy slots as available", () => {
+    const start = "2026-12-16T10:00:00+03:00";
+    expect(parseSlotsPayload({ slots: [start] })).toEqual({
+      allSlots: [{ start_at: start, available: true, reason: null }],
+      dayClosed: false,
+    });
+  });
+
+  it("handles malformed payloads and closed days", () => {
+    expect(parseSlotsPayload(null)).toEqual({ allSlots: [], dayClosed: false });
+    expect(parseSlotsPayload({ slots: "nope" })).toEqual({
+      allSlots: [],
+      dayClosed: false,
+    });
+    expect(parseSlotsPayload({ slots: ["x"], all_slots: [], day_closed: true })).toEqual({
+      allSlots: [],
+      dayClosed: true,
+    });
+  });
+
+  it("normalizes reason for available and invalid unavailable entries", () => {
+    expect(
+      parseSlotsPayload({
+        all_slots: [
+          { start_at: "a", available: true, reason: "booked" },
+          { start_at: "b", available: false },
+          { start_at: 3, available: false, reason: "past" },
+          null,
+        ],
+      }),
+    ).toEqual({
+      allSlots: [
+        { start_at: "a", available: true, reason: null },
+        { start_at: "b", available: false, reason: null },
+      ],
+      dayClosed: false,
+    });
+  });
+});
+
+describe("slotReasonLabel", () => {
+  it.each([
+    ["booked", "Занято"],
+    ["lunch", "Обед"],
+    ["past", "Время прошло"],
+    ["cutoff", "Нельзя записаться менее чем за 2 часа"],
+    ["horizon", "Далеко от текущей даты"],
+    ["exception", "Недоступно"],
+    ["unknown", "Недоступно"],
+    [null, "Недоступно"],
+  ])("labels %s", (reason, expected) => {
+    expect(slotReasonLabel(reason)).toBe(expected);
+  });
+});
+
+describe("formatSlotTime", () => {
+  it("formats Moscow time", () => {
+    expect(formatSlotTime("2026-12-16T13:00:00+03:00")).toBe("13:00");
+    expect(formatSlotTime("2026-12-16T10:00:00Z")).toBe("13:00");
+  });
+});
+
+describe("isTelegramDeepLink", () => {
+  it("accepts only https t.me links", () => {
+    expect(isTelegramDeepLink("https://t.me/doctorlorPZ_bot?start=abc123")).toBe(true);
+    expect(isTelegramDeepLink("http://t.me/doctorlorPZ_bot?start=abc123")).toBe(false);
+    expect(isTelegramDeepLink("https://example.test/?start=abc")).toBe(false);
+    expect(isTelegramDeepLink("javascript:alert(1)")).toBe(false);
+    expect(isTelegramDeepLink(null)).toBe(false);
   });
 });

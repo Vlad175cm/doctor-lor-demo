@@ -21,6 +21,7 @@ class Consents(BaseModel):
 
     pd: bool
     reminders: bool = False
+    telegram: bool = False
 
 
 class AppointmentCreate(BaseModel):
@@ -77,8 +78,18 @@ class AppointmentCreate(BaseModel):
         return validate_start_at_bounds(value)
 
 
+class SlotAvailability(BaseModel):
+    """Слот полной сетки дня: старт, доступность и причина недоступности."""
+
+    start_at: datetime
+    available: bool
+    reason: str | None = None
+
+
 class SlotList(BaseModel):
     slots: list[datetime]
+    all_slots: list[SlotAvailability] = Field(default_factory=list)
+    day_closed: bool = False
 
 
 class PublicServiceCategory(BaseModel):
@@ -138,3 +149,23 @@ class ContentResponse(BaseModel):
     value: dict[str, Any]
     # Время в поясе клиники, как и остальные даты публичного API.
     updated_at: datetime
+
+
+class TelegramLinkRequest(BaseModel):
+    """Запрос одноразового deep-link для привязки Telegram к телефону."""
+
+    phone: str
+    consent: bool
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        value = value.strip()
+        if not _PHONE_RE.fullmatch(value):
+            raise ValueError("phone must be +7 followed by 10 digits")
+        return value
+
+
+class TelegramLinkResponse(BaseModel):
+    deep_link: str
+    expires_at: datetime

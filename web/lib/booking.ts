@@ -1,3 +1,5 @@
+import type { SlotOption } from "@/lib/types";
+
 export const MOSCOW_TIME_ZONE = "Europe/Moscow";
 
 export const SERVICE_SLUG_ADULT = "consultation-adult-primary";
@@ -181,4 +183,89 @@ export function formatAppointmentDate(iso: string): string {
     return iso;
   }
   return appointmentDateFormatter.format(date).replace(/\s*г\.$/, "");
+}
+
+const SLOT_REASON_LABELS: Record<string, string> = {
+  booked: "Занято",
+  lunch: "Обед",
+  past: "Время прошло",
+  cutoff: "Нельзя записаться менее чем за 2 часа",
+  horizon: "Далеко от текущей даты",
+  exception: "Недоступно",
+};
+
+export type ParsedSlotList = {
+  allSlots: SlotOption[];
+  dayClosed: boolean;
+};
+
+/**
+ * Accepts both the new `{slots, all_slots, day_closed}` payload and the
+ * legacy `{slots}` shape (all listed starts are treated as available).
+ */
+export function parseSlotsPayload(data: unknown): ParsedSlotList {
+  if (typeof data !== "object" || data === null) {
+    return { allSlots: [], dayClosed: false };
+  }
+  const record = data as {
+    slots?: unknown;
+    all_slots?: unknown;
+    day_closed?: unknown;
+  };
+  const dayClosed = record.day_closed === true;
+  if (dayClosed) {
+    return { allSlots: [], dayClosed: true };
+  }
+
+  if (Array.isArray(record.all_slots)) {
+    const allSlots: SlotOption[] = [];
+    for (const item of record.all_slots) {
+      if (typeof item !== "object" || item === null) {
+        continue;
+      }
+      const entry = item as {
+        start_at?: unknown;
+        available?: unknown;
+        reason?: unknown;
+      };
+      if (typeof entry.start_at !== "string" || entry.start_at === "") {
+        continue;
+      }
+      const available = entry.available === true;
+      allSlots.push({
+        start_at: entry.start_at,
+        available,
+        reason: available
+          ? null
+          : typeof entry.reason === "string"
+            ? entry.reason
+            : null,
+      });
+    }
+    return { allSlots, dayClosed: false };
+  }
+
+  const slots = Array.isArray(record.slots)
+    ? record.slots.filter((slot): slot is string => typeof slot === "string")
+    : [];
+  return {
+    allSlots: slots.map((start_at) => ({
+      start_at,
+      available: true,
+      reason: null,
+    })),
+    dayClosed: false,
+  };
+}
+
+export function slotReasonLabel(reason: string | null): string {
+  return (reason && SLOT_REASON_LABELS[reason]) || "Недоступно";
+}
+
+export function isTelegramDeepLink(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.startsWith("https://t.me/") &&
+    value.length <= 2048
+  );
 }

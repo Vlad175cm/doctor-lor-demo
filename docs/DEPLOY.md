@@ -24,7 +24,7 @@
 ## 1. Подготовка репозитория
 
 ```bash
-cd /home/vlad/doctor-lor-13.12.2026
+cd /home/vlad/doctor-lor-12.2026
 git status --short
 git check-ignore -v .env web/.env.local api/local.db
 ```
@@ -86,7 +86,13 @@ Env:
 | `JWT_SECRET` | длинный случайный секрет |
 | `DEMO_ADMIN_USERNAME` | `lyzlov` |
 | `DEMO_ADMIN_PASSWORD` | пароль админа для seed; хранить в env |
-| `NOTIFICATIONS_ENABLED` | `false` |
+| `NOTIFICATIONS_ENABLED` | legacy-флаг старого mock-журнала (не управляет Telegram) |
+| `TELEGRAM_ENABLED` | `true` для реальной отправки; `false` — строки остаются `planned`, отправки нет |
+| `TELEGRAM_BOT_TOKEN` | токен бота от @BotFather (секрет; локально `~/.config/doctor-lor/telegram-bot.env`, chmod 600) |
+| `TELEGRAM_BOT_USERNAME` | `@doctorlorPZ_bot` (без @ тоже допустим) |
+| `TELEGRAM_ADMIN_CHAT_ID` | отрицательный chat_id рабочей группы «ДокторЛор» (секрет/конфиг; пусто — уведомления в группу skipped) |
+| `TELEGRAM_WEBHOOK_SECRET` | случайный секрет для `X-Telegram-Bot-Api-Secret-Token` (fail closed) |
+| `CRON_SECRET` | случайный секрет для `X-Cron-Token` на `/internal/notifications/run` (fail closed) |
 | `TIMEZONE` | `Europe/Moscow` |
 | `PYTHON_VERSION` | `3.12.7` |
 
@@ -155,10 +161,10 @@ npx vercel --prod
 
 ## 6. Переменные и секреты
 
-- Vercel: `DEMO_PASSWORD`, `DEMO_SESSION_SECRET`, `API_INTERNAL_TOKEN`, `ADMIN_ENTRY_PATH`.
-- Render: `DATABASE_URL`, `API_INTERNAL_TOKEN`, `JWT_SECRET`, `DEMO_ADMIN_PASSWORD`.
+- Vercel: `DEMO_PASSWORD`, `DEMO_SESSION_SECRET`, `API_INTERNAL_TOKEN`, `ADMIN_ENTRY_PATH` (вебхук Telegram переиспользует `API_BASE_URL`/`API_INTERNAL_TOKEN`, новых Vercel env не требует).
+- Render: `DATABASE_URL`, `API_INTERNAL_TOKEN`, `JWT_SECRET`, `DEMO_ADMIN_PASSWORD`, `TELEGRAM_ENABLED`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_ADMIN_CHAT_ID`, `TELEGRAM_WEBHOOK_SECRET`, `CRON_SECRET`.
 - Neon: connection string только в Render env.
-- Локально: `.env`, `web/.env.local` — gitignored.
+- Локально: `.env`, `web/.env.local`, `~/.config/doctor-lor/deploy.env`, `~/.config/doctor-lor/telegram-bot.env` — gitignored/вне git; токен бота не печатать в чат/логи.
 - После смены `DEMO_SESSION_SECRET` старые gate-cookie и HMAC-rewrite перестают работать; после смены `JWT_SECRET` старые админ-сессии отзываются.
 - После смены `ADMIN_ENTRY_PATH` старый путь перестаёт работать после redeploy.
 
@@ -172,7 +178,8 @@ npx vercel --prod
 
 ## 8. Ограничения демо
 
-- Нет реальных SMS/email/MAX; только mock.
+- Реальные Telegram-уведомления есть; SMS/email/MAX не подключены.
+- Telegram в РФ может быть недоступен пациенту без VPN/прокси (отправка идёт с зарубежного Render).
 - Нет онлайн-оплаты.
 - Нет реальных ПДн.
 - Нет полного соответствия 152-ФЗ/118н/ПП 659; юридические тексты — черновики.
@@ -188,3 +195,48 @@ npx vercel --prod
 - **Админка 404:** `ADMIN_ENTRY_PATH` не задан/неверный; fail closed.
 - **Gate 503:** `RATE_LIMIT_MODE=api`, Render недоступен; gate fail closed.
 - **Данные не появляются:** проверить `/public/services`/`/public/content` с токеном; публичные страницы fallback на статику.
+
+## 10. Telegram-уведомления: настройка и проверка
+
+Бот создаётся в @BotFather (в РФ — через VPN/прокси): `/newbot`, имя «Доктор Лор», username вида `DoctorLorPZ_bot`. Токен сохраняется только локально в `~/.config/doctor-lor/telegram-bot.env` (chmod 600) и в Render env; в git/чат не вставлять.
+
+1. **Миграция Neon:**
+   ```bash
+   cd api
+   alembic upgrade head
+   alembic current   # ожидается 0003 (head)
+   ```
+   Миграция 0003 создаёт `telegram_bindings`, добавляет поля доставки и новые enum-значения (`telegram`, `admin_new_booking`, `planned/sending/sent/failed`, `consent_type=telegram`), сохраняя старые mock-строки.
+2. **Render env:** выставить `TELEGRAM_ENABLED=true`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME=@doctorlorPZ_bot`, `TELEGRAM_ADMIN_CHAT_ID` (отрицательный id рабочей группы), `TELEGRAM_WEBHOOK_SECRET`, `CRON_SECRET`; передеплоить сервис `doctor-lor-api`. Секреты `*_WEBHOOK_SECRET`/`CRON_SECRET` — длинные случайные (например, `python3 -c "import secrets;print(secrets.token_hex(32))"`), хранить в Render env и локально, не печатать.
+3. **Webhook Telegram** — после деплоя Vercel с маршрутом `/api/telegram/webhook` (в `web/proxy.ts` он исключён из gate-matcher; FastAPI всё равно проверяет `X-Telegram-Bot-Api-Secret-Token`):
+   ```bash
+   # токен читается из локального env-файла, не печатается
+   python3 - <<'PY'
+   import json, urllib.request, urllib.parse
+   from pathlib import Path
+   env = dict(l.split('=',1) for l in Path('/home/vlad/.config/doctor-lor/telegram-bot.env').read_text().splitlines() if '=' in l)
+   token = env['TELEGRAM_BOT_TOKEN'].strip()
+   secret = env['TELEGRAM_WEBHOOK_SECRET'].strip()
+   data = urllib.parse.urlencode({
+       'url': 'https://doctor-lor-demo.vercel.app/api/telegram/webhook',
+       'secret_token': secret,
+       'allowed_updates': json.dumps(['message']),
+   }).encode()
+   print(json.load(urllib.request.urlopen(f'https://api.telegram.org/bot{token}/setWebhook', data=data)))
+   print(json.load(urllib.request.urlopen(f'https://api.telegram.org/bot{token}/getWebhookInfo')))
+   PY
+   ```
+   Проверить: в группе «ДокторЛор» бот @doctorlorPZ_bot должен быть участником; для привязки пациента он открывает личную ссылку `/start <token>` в private-чате и нажимает Start. `/stop` отключает привязку.
+4. **Внешний cron** (раз в минуту; Render free tier засыпает, внешний триггер будит API):
+   - URL: `POST https://doctor-lor-api.onrender.com/internal/notifications/run`
+   - заголовок: `X-Cron-Token: <CRON_SECRET>`
+   - тело не нужно; ответ `{"sent":N,"skipped":N,"failed":N,"retried":N}`.
+   Настроить бесплатный внешний cron (например, cron-job.org) на 1 минуту с этим заголовком; без него уведомления останутся `planned`.
+   Ручная проверка:
+   ```bash
+   curl -s -X POST https://doctor-lor-api.onrender.com/internal/notifications/run \
+     -H "X-Cron-Token: $CRON_SECRET"
+   ```
+   Без заголовка/с неверным секретом — 401. При `TELEGRAM_ENABLED=false` вернутся нули, ничего не отправится.
+5. **Проверка:** открыть `/zapis`, отметить Telegram-согласие, ввести телефон, нажать «Подключить Telegram», открыть бота и нажать Start; создать тестовую запись → в группе «ДокторЛор» должно прийти уведомление о новой записи, а в админке → «Уведомления» — статусы `sent`/`planned`/`skipped`; при привязке пациента — подтверждение и (по мере наступления) напоминания за 24 ч/1 ч. После проверки тестовые записи/привязки удалить.
+6. **Откат/выключение:** поставить `TELEGRAM_ENABLED=false` и передеплоить Render (строки останутся `planned`); отозвать токен в @BotFather `/revoke` и обновить env; при необходимости `alembic downgrade 0002` (удалит строки с новыми enum-значениями и таблицу `telegram_bindings` — только после бэкапа).

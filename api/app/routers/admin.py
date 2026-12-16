@@ -6,9 +6,10 @@
 ``audit_logs``; в payload не попадают полные ФИО и телефоны — только маски.
 
 Ручная запись администратора не создаёт ``ConsentLog``: согласие
-берётся вне API. Поэтому напоминания не планируются, а в mock-журнале
-появляется только подтверждение. Время хранится в UTC, наружу отдаётся
-в поясе клиники (``settings.timezone``).
+берётся вне API. Поэтому напоминания не планируются, а в журнале
+появляется только уведомление рабочей группы ``admin_new_booking``.
+Время хранится в UTC, наружу отдаётся в поясе клиники
+(``settings.timezone``).
 """
 
 from __future__ import annotations
@@ -226,7 +227,7 @@ def _skip_planned_reminders(db: Session, appointment_id: int) -> None:
             NotificationLog.kind.in_(
                 [NotificationKind.REMINDER_24H, NotificationKind.REMINDER_1H]
             ),
-            NotificationLog.status == NotificationStatus.MOCK_PLANNED,
+            NotificationLog.status == NotificationStatus.PLANNED,
         )
         .values(status=NotificationStatus.SKIPPED)
     )
@@ -238,7 +239,7 @@ def _reschedule_planned_reminders(
     """Перенос записи сдвигает запланированные напоминания.
 
     Подтверждение не трогаем: оно запланировано на момент создания
-    записи; ``skipped`` напоминания тоже не воскрешаем.
+    записи; ``skipped``/``sent``/``failed`` напоминания не воскрешаем.
     """
     for kind, offset in (
         (NotificationKind.REMINDER_24H, timedelta(hours=24)),
@@ -249,7 +250,7 @@ def _reschedule_planned_reminders(
             .where(
                 NotificationLog.appointment_id == appointment_id,
                 NotificationLog.kind == kind,
-                NotificationLog.status == NotificationStatus.MOCK_PLANNED,
+                NotificationLog.status == NotificationStatus.PLANNED,
             )
             .values(scheduled_at=start_utc - offset)
         )
@@ -466,10 +467,10 @@ def create_appointment(
 
         try:
             db.flush()
-            # Согласия вне API нет: планируем только подтверждение.
+            # Согласий вне API нет: планируем только уведомление группы.
             db.add_all(
                 notifications.plan_appointment_notifications(
-                    appointment, service.name, reminders=False
+                    appointment, service.name, telegram_consent=False
                 )
             )
             _audit(
@@ -1051,7 +1052,7 @@ def list_notifications(
     limit: int = Query(default=100, ge=1, le=200),
     db: Session = Depends(get_db),
 ) -> list[admin_schemas.NotificationOut]:
-    """Mock-журнал без ПДн: только public_id и дата записи."""
+    """Журнал уведомлений без ПДн и chat_id: только public_id и дата записи."""
     rows = db.execute(
         sa.select(NotificationLog, Appointment.public_id, Appointment.start_at)
         .join(Appointment, Appointment.id == NotificationLog.appointment_id)
@@ -1072,6 +1073,11 @@ def list_notifications(
             ),
             payload_preview=log.payload_preview,
             created_at=to_moscow(log.created_at),
+            sent_at=to_moscow(log.sent_at) if log.sent_at else None,
+            failed_at=to_moscow(log.failed_at) if log.failed_at else None,
+            attempts=log.attempts or 0,
+            provider_message_id=log.provider_message_id,
+            error=log.error,
         )
         for log, public_id, start_at in rows
     ]

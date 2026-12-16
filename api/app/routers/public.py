@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import calendar
 import hashlib
+import secrets
 from datetime import date as date_type, datetime, time, timedelta, timezone
 from typing import Annotated
 from uuid import UUID
@@ -52,8 +53,16 @@ from ..models import (
     Service,
     ServiceCategory,
     SiteContent,
+    TelegramBinding,
 )
-from ..slots import generate_slots, local_timezone, to_moscow, to_utc
+from ..slots import (
+    SlotGrid,
+    generate_slot_grid,
+    generate_slots,
+    local_timezone,
+    to_moscow,
+    to_utc,
+)
 
 router = APIRouter(
     prefix="/public",
@@ -62,6 +71,7 @@ router = APIRouter(
 )
 
 DOCUMENT_VERSION = "demo-2026-12-13"
+TELEGRAM_LINK_TTL = timedelta(minutes=30)
 
 
 def _get_doctor(db: Session) -> Doctor:
@@ -111,9 +121,9 @@ def _day_appointments(
     )
 
 
-def _available_slots(
-    db: Session, doctor: Doctor, service: Service, day: date_type, now: datetime
-) -> list[datetime]:
+def _schedule_inputs(
+    db: Session, doctor: Doctor, day: date_type
+) -> tuple[list[ScheduleTemplate], list[ScheduleException], list[Appointment]]:
     templates = list(
         db.scalars(
             sa.select(ScheduleTemplate).where(ScheduleTemplate.is_active.is_(True))
@@ -123,7 +133,28 @@ def _available_slots(
         db.scalars(sa.select(ScheduleException).where(ScheduleException.date == day))
     )
     appointments = _day_appointments(db, doctor.id, day)
+    return templates, exceptions, appointments
+
+
+def _available_slots(
+    db: Session, doctor: Doctor, service: Service, day: date_type, now: datetime
+) -> list[datetime]:
+    templates, exceptions, appointments = _schedule_inputs(db, doctor, day)
     return generate_slots(
+        date=day,
+        service=service,
+        template=templates,
+        exceptions=exceptions,
+        appointments=appointments,
+        now=now,
+    )
+
+
+def _slot_grid(
+    db: Session, doctor: Doctor, service: Service, day: date_type, now: datetime
+) -> SlotGrid:
+    templates, exceptions, appointments = _schedule_inputs(db, doctor, day)
+    return generate_slot_grid(
         date=day,
         service=service,
         template=templates,
@@ -197,12 +228,17 @@ def _request_metadata(request: Request) -> tuple[str | None, str | None]:
 
 
 def _record_consents(
-    db: Session, appointment: Appointment, request: Request, *, reminders: bool
+    db: Session,
+    appointment: Appointment,
+    request: Request,
+    *,
+    reminders: bool,
+    telegram: bool,
 ) -> None:
-    """Пишет оба решения формы вместе с их значением.
+    """Пишет решения формы вместе с их значением.
 
-    ПД обязательны (granted=True), напоминания — выбор пациента. Строка
-    с granted=False хранится, чтобы отказ был доказуемым.
+    ПД обязательны (granted=True), напоминания и Telegram — выбор пациента.
+    Строка с granted=False хранится, чтобы отказ был доказуемым.
     """
     ip_hash, user_agent = _request_metadata(request)
     db.add_all(
@@ -219,6 +255,14 @@ def _record_consents(
                 appointment_id=appointment.id,
                 consent_type=ConsentType.REMINDERS,
                 granted=reminders,
+                document_version=DOCUMENT_VERSION,
+                ip_hash=ip_hash,
+                user_agent=user_agent,
+            ),
+            ConsentLog(
+                appointment_id=appointment.id,
+                consent_type=ConsentType.TELEGRAM,
+                granted=telegram,
                 document_version=DOCUMENT_VERSION,
                 ip_hash=ip_hash,
                 user_agent=user_agent,
@@ -318,17 +362,81 @@ def list_slots(
     service_id: Annotated[int, Query(gt=0)],
     db: Session = Depends(get_db),
 ) -> schemas.SlotList:
-    """Свободные слоты дня в часовом поясе клиники (``settings.timezone``).
+    """Слоты дня в часовом поясе клиники (``settings.timezone``).
 
-    Длительность услуги влияет на сетку: 20-минутный повторный приём
-    может начаться там, где 30-минутный уже пересекает обед или закрытие.
-    Границы 1900–2100 не дают переполнить конверсию пояса (date.min/max).
+    ``slots`` — только свободные старты для совместимости; ``all_slots`` —
+    вся сетка дня с доступностью и причиной, ``day_closed`` — закрыт ли день
+    целиком. Длительность услуги влияет на сетку: 20-минутный повторный
+    приём может начаться там, где 30-минутный уже пересекает обед или
+    закрытие. Границы 1900–2100 не дают переполнить конверсию пояса
+    (date.min/max).
     """
     service = _get_bookable_service(db, service_id)
     doctor = _get_doctor(db)
     now = datetime.now(timezone.utc)
+    grid = _slot_grid(db, doctor, service, date, now)
     return schemas.SlotList(
-        slots=_available_slots(db, doctor, service, date, now)
+        slots=[option.start_at for option in grid.options if option.available],
+        all_slots=[
+            schemas.SlotAvailability(
+                start_at=option.start_at,
+                available=option.available,
+                reason=option.reason,
+            )
+            for option in grid.options
+        ],
+        day_closed=grid.day_closed,
+    )
+
+
+@router.post("/telegram/link", response_model=schemas.TelegramLinkResponse)
+def create_telegram_link(
+    payload: schemas.TelegramLinkRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> schemas.TelegramLinkResponse:
+    """Выдаёт одноразовый deep-link для привязки Telegram к телефону.
+
+    В БД хранится только SHA-256 токена; сам токен уходит пациенту в
+    ссылке ``https://t.me/<bot>?start=<token>`` и действует 30 минут.
+    """
+    if not payload.consent:
+        raise HTTPException(
+            status_code=422,
+            detail="Telegram consent is required",
+        )
+
+    username = (settings.telegram_bot_username or "").strip().lstrip("@")
+    if not settings.telegram_enabled or not username:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Telegram is not configured",
+        )
+
+    now = datetime.now(timezone.utc)
+    expires_at = now + TELEGRAM_LINK_TTL
+    token = secrets.token_hex(24)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    ip_hash, user_agent = _request_metadata(request)
+
+    binding = db.scalar(
+        sa.select(TelegramBinding).where(TelegramBinding.phone == payload.phone)
+    )
+    if binding is None:
+        binding = TelegramBinding(phone=payload.phone, is_active=False)
+        db.add(binding)
+    binding.token_hash = token_hash
+    binding.token_expires_at = expires_at
+    binding.consent_granted_at = now
+    binding.consent_document_version = DOCUMENT_VERSION
+    binding.consent_ip_hash = ip_hash
+    binding.consent_user_agent = user_agent
+    binding.updated_at = now
+    db.commit()
+
+    return schemas.TelegramLinkResponse(
+        deep_link=f"https://t.me/{username}?start={token}",
+        expires_at=to_moscow(expires_at),
     )
 
 
@@ -416,12 +524,13 @@ def create_appointment(
                 appointment,
                 request,
                 reminders=payload.consents.reminders,
+                telegram=payload.consents.telegram,
             )
             db.add_all(
                 notifications.plan_appointment_notifications(
                     appointment,
                     service.name,
-                    reminders=payload.consents.reminders,
+                    telegram_consent=payload.consents.telegram,
                 )
             )
             db.commit()
@@ -492,7 +601,7 @@ def cancel_appointment(
         )
     appointment.status = AppointmentStatus.CANCELLED
     # Запланированные напоминания больше не актуальны: фиксируем отказ
-    # от отправки в журнале, чтобы mock-очередь не выглядела живой.
+    # от отправки в журнале, чтобы очередь не выглядела живой.
     db.execute(
         sa.update(NotificationLog)
         .where(
@@ -500,7 +609,7 @@ def cancel_appointment(
             NotificationLog.kind.in_(
                 [NotificationKind.REMINDER_24H, NotificationKind.REMINDER_1H]
             ),
-            NotificationLog.status == NotificationStatus.MOCK_PLANNED,
+            NotificationLog.status == NotificationStatus.PLANNED,
         )
         .values(status=NotificationStatus.SKIPPED)
     )

@@ -2,6 +2,22 @@
 
 ## 2026-12
 
+### 2026-12-16 — T-034 — Telegram-уведомления, слоты disabled и свободные окна админки
+
+Что: реальный Telegram-бот `@doctorlorPZ_bot`: пациент по deep-link привязке получает подтверждение и напоминания за 24 ч/1 ч, группа «ДокторЛор» (`TELEGRAM_ADMIN_CHAT_ID`) — уведомление о новой записи; добавлены `telegram_bindings`, поля доставки и статусы `planned/sending/sent/failed` (миграция 0003), идемпотентный dispatch по cron (`POST /internal/notifications/run` с `X-Cron-Token`), webhook `/api/telegram/webhook` → `/internal/telegram/webhook` (секрет Telegram, `/start <token>` только private, `/stop`). `GET /public/slots` расширен `all_slots`/`day_closed`; во фронте занятые/недоступные слоты disabled с причинами, закрытый день — «Кабинет не работает в этот день»; в форме отдельное Telegram-согласие и deep-link. Исправлены исключения расписания (блокировка интервала вместо часов дня), обед только при заданных полях, stale-данные и адаптивная вёрстка свободных окон/журнала уведомлений.
+Зачем: выполнить запрос пользователя на реальные Telegram-уведомления, отображение занятых слотов и исправление админ-календаря.
+Файлы: `api/app/{config.py,models.py,telegram.py,notifications.py,schemas.py,admin_schemas.py,main.py,slots.py}`, `api/app/routers/{public.py,admin.py,telegram.py}`, `api/alembic/versions/0003_telegram_notifications.py`, `api/tests/*`, `web/components/booking-form.tsx`, `web/components/admin/admin-ui.tsx`, `web/lib/{admin-*.ts,booking.ts,types.ts,telegram-webhook.ts}`, `web/app/api/telegram/webhook/route.ts`, `web/proxy.ts`, `web/app/admin/(panel)/{calendar-client.tsx,dashboard-client.tsx,notifications-client.tsx}`, `web/app/admin/admin.css`, web-тесты, `docs/*`, `.env.example`.
+Проверка: `APP_ENV=test .venv/bin/python -m pytest api/tests -q` → 258 passed; `cd web && npm run test:unit` → 14 файлов / 185 passed; `npm run typecheck`, `npm run lint`, `npm run build` — OK; миграция 0002→0003 на заполненной SQLite + `alembic check` — OK; Playwright 84 сценария в 6 файлах (не запускались — нет Chromium); ревью: backend APPROVE, frontend APPROVE после исправлений. Live-деплой/миграция Neon/setWebhook/cron — отдельный шаг (см. `docs/DEPLOY.md`).
+
+
+### 2026-12-14 — T-033 — Очистка Neon от тестовых данных
+
+Что: в Neon `doctor-lor-demo` удалены 3 тестовые записи (17.12.2026), 6 consent_logs, 9 notification_logs, 3 audit_logs, 5 login_attempts и тестовый админ `ivanova`; сохранены `lyzlov` (owner), 32 услуги, 6 дней расписания и 4 блока контента. Бэкап: `/home/vlad/backups/neon-cleanup-20261214-210341.json` (chmod 600). Локальные `api/local.db` и `api/doctorlor.db` уже были чистыми.
+Зачем: пользователь попросил удалить все тестовые записи и очистить базу перед передачей демо.
+Файлы: Neon `appointments`, `consent_logs`, `notification_logs`, `audit_logs`, `login_attempts`, `admin_users`; `docs/CHANGELOG.md`, `docs/TASKS.md`.
+Проверка: `select count(*)` по таблицам Neon → appointments 0, consent_logs 0, notification_logs 0, schedule_exceptions 0, audit_logs 0, login_attempts 0, admin_users 1 (`lyzlov`), services 32, schedule_templates 6, site_contents 4.
+
+
 ### 2026-12-14 — T-032 — .docx-документация и сообщение ИТ-специалисту
 
 Что: подготовлена техническая документация `/home/vlad/Доктор-ЛОР_техническая-документация.docx` (резюме, ссылки и доступы, стек, как всё работает, полная карта кода по файлам, БД, безопасность, деплой, smoke-check, чек-лист приёмки, риски, 20 вопросов для уточнения, приложение с готовым сообщением) и отдельный текст сообщения `/home/vlad/Доктор-ЛОР_сообщение-ИТ-специалисту.txt` со всеми ссылками и доступами к демо.

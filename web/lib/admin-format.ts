@@ -1,4 +1,5 @@
 import type {
+  AdminNotification,
   AppointmentStatus,
   NotificationChannel,
   NotificationKind,
@@ -38,15 +39,21 @@ export const channelLabels: Record<NotificationChannel, string> = {
   sms: "SMS",
   email: "Email",
   max: "MAX",
+  telegram: "Telegram",
 };
 
 export const notificationKindLabels: Record<NotificationKind, string> = {
   confirmation: "Подтверждение",
   reminder_24h: "Напоминание за 24 ч",
   reminder_1h: "Напоминание за 1 ч",
+  admin_new_booking: "Новая запись",
 };
 
 export const notificationStatusLabels: Record<NotificationStatus, string> = {
+  planned: "Запланировано",
+  sending: "Отправляется",
+  sent: "Отправлено",
+  failed: "Ошибка",
   mock_planned: "Запланировано (mock)",
   mock_sent: "Отправлено (mock)",
   skipped: "Пропущено",
@@ -112,6 +119,35 @@ export function formatTime(iso: string): string {
 
 export function formatDateTime(iso: string): string {
   return `${formatDate(iso)} ${formatTime(iso)}`;
+}
+
+export type NotificationDeliveryView = {
+  primary: string;
+  attempts: string | null;
+  error: string | null;
+};
+
+/**
+ * Formats the delivery details column without exposing chat_id or other
+ * recipient identifiers. Unknown/legacy payloads safely render a dash.
+ */
+export function notificationDeliveryText(
+  item: Pick<AdminNotification, "sent_at" | "failed_at" | "attempts" | "error">,
+): NotificationDeliveryView {
+  const primary = item.sent_at
+    ? `Отправлено: ${formatDateTime(item.sent_at)}`
+    : item.failed_at
+      ? `Ошибка: ${formatDateTime(item.failed_at)}`
+      : "—";
+  const attempts =
+    typeof item.attempts === "number" && item.attempts > 0
+      ? `Попыток: ${item.attempts}`
+      : null;
+  return {
+    primary,
+    attempts,
+    error: typeof item.error === "string" && item.error ? item.error : null,
+  };
 }
 
 /** Formats a plain YYYY-MM-DD value without applying a timezone. */

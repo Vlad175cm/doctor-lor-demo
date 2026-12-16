@@ -14,6 +14,7 @@ from .routers.admin import router as admin_router
 from .routers.admin_auth import router as admin_auth_router
 from .routers.internal import router as internal_router
 from .routers.public import router as public_router
+from .routers.telegram import router as telegram_router
 
 # Fail fast при старте: в production SQLite/dev-токены недопустимы.
 settings.validate_runtime()
@@ -41,6 +42,7 @@ _SENSITIVE_FIELDS = frozenset(
         "patient_email",
         "patient_birth_date",
         "guardian_name",
+        "phone",
     }
 )
 _REDACTED = "[redacted]"
@@ -86,6 +88,7 @@ app.add_exception_handler(
 )
 app.include_router(public_router)
 app.include_router(internal_router)
+app.include_router(telegram_router)
 app.include_router(admin_auth_router)
 app.include_router(admin_router)
 

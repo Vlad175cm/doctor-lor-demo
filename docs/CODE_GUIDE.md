@@ -4,7 +4,7 @@
 
 ## 1. Что это
 
-Демо-сайт ЛОР-кабинета «Доктор ЛОР» (Переславль-Залесский): публичные страницы, онлайн-запись на консультации, скрытая админ-панель, mock-журнал уведомлений. Демо закрыто паролем и не предназначено для реальных персональных данных.
+Демо-сайт ЛОР-кабинета «Доктор ЛОР» (Переславль-Залесский): публичные страницы, онлайн-запись на консультации, скрытая админ-панель, Telegram-уведомления (пациенту и в рабочую группу), журнал уведомлений. Демо закрыто паролем и не предназначено для реальных персональных данных.
 
 ## 2. Стек
 
@@ -21,7 +21,7 @@
 ## 3. Дерево репозитория
 
 ```text
-doctor-lor-13.12.2026/
+doctor-lor-12.2026/
   api/                      # FastAPI
     app/
       main.py               # создание app, health, роутеры, маскирование 422
@@ -36,14 +36,16 @@ doctor-lor-13.12.2026/
       booking_rules.py      # матрица услуг, возраст
       booking_lock.py       # process-local lock
       booking_limits.py     # границы дат 1900–2100
-      notifications.py      # mock-журнал
+      notifications.py      # план Telegram-уведомлений и идемпотентный dispatch
+      telegram.py           # stdlib-клиент Telegram Bot API (sendMessage)
       seed.py               # демо-данные
       routers/
-        public.py           # /public/*: слоты, запись, услуги, контент
+        public.py           # /public/*: слоты (slots/all_slots), запись, услуги, контент, Telegram-ссылка
         admin_auth.py       # /admin/login, /admin/me
-        admin.py            # /admin/*: dashboard, записи, расписание, услуги, контент, users, audit
+        admin.py            # /admin/*: dashboard, записи, расписание, услуги, контент, уведомления, users, audit
         internal.py         # /internal/attempts для gate
-    alembic/                # миграции 0001, 0002
+        telegram.py         # /internal/notifications/run (cron), /internal/telegram/webhook
+    alembic/                # миграции 0001, 0002, 0003 (Telegram)
     tests/                  # pytest
     requirements.txt
     Dockerfile
@@ -52,7 +54,7 @@ doctor-lor-13.12.2026/
       layout.tsx            # root layout, metadata, шрифт
       globals.css           # токены, компоненты, доступность
       gate/                 # парольный экран
-      (site)/               # публичные страницы
+      (site)/               # публичные страницы (SSR; /zapis — слоты disabled + Telegram-блок)
         page.tsx            # главная
         vrach/              # врач
         uslugi/             # услуги/цены
@@ -68,8 +70,9 @@ doctor-lor-13.12.2026/
         gate/               # проверка пароля, cookie
         public/             # server-side прокси в FastAPI
         admin/              # login/logout и прокси админки
-    components/             # header/footer, booking-form, admin/*
-    lib/                    # content, api, booking, gate, admin, public-data
+        telegram/webhook/   # прокси апдейтов Telegram в FastAPI (вне gate, проверка секрета в API)
+    components/             # header/footer, booking-form (SlotPicker, Telegram-блок), admin/*
+    lib/                    # content, api, booking, gate, admin, public-data, admin-calendar, admin-data, telegram-webhook
     public/images/          # логотип, фото врача
     tests/                  # Playwright
     next.config.ts
@@ -99,8 +102,9 @@ doctor-lor-13.12.2026/
       → Next.js route handler (internal token, X-Client-IP/UA) → FastAPI → Neon
 ```
 
-- Слоты считаются на лету: шаблон недели + исключения + существующие записи; обед 13:00–13:15, cutoff 2 ч, горизонт 30 дней.
+- Слоты считаются на лету: `generate_slot_grid()` — 10-мин сетка рабочего дня, обед только если в шаблоне заданы оба поля, исключения блокируют интервал (не меняют часы), cutoff 2 ч, горизонт 30 дней. `GET /public/slots` возвращает `slots` (свободные), `all_slots` (`start_at/available/reason`: `past`, `cutoff`, `horizon`, `booked`, `exception`, `lunch`) и `day_closed`.
 - Partial unique index защищает точный дубль; process-local lock — пересечения в одном инстансе.
+- Telegram: при записи создаются `notification_logs` (`admin_new_booking` всегда; пациенту `confirmation`/`reminder_24h`/`reminder_1h` при `consents.telegram=true`, прошедшие напоминания — `skipped`). `POST /internal/notifications/run` (X-Cron-Token) запускает идемпотентный `dispatch_due_notifications()`; `POST /public/telegram/link` выдаёт deep-link с одноразовым токеном (в БД SHA-256, TTL 30 мин); `POST /internal/telegram/webhook` (X-Telegram-Bot-Api-Secret-Token) обрабатывает private `/start <token>` и `/stop`.
 
 ### Админка
 
@@ -160,10 +164,11 @@ doctor-lor-13.12.2026/
 | GET | `/health` | health + БД |
 | GET | `/public/services` | 32 услуги с id/slug/price/duration |
 | GET | `/public/content/{key}` | контент (`home.hero`, `home.about`, `contacts`, `legal.requisites`) |
-| GET | `/public/slots?date&service_id` | свободные слоты |
-| POST | `/public/appointments` | создать запись + согласия + mock-уведомления |
+| GET | `/public/slots?date&service_id` | `{slots, all_slots, day_closed}`: свободные старты + вся сетка с причинами |
+| POST | `/public/telegram/link` | `{phone, consent:true}` → deep-link `https://t.me/<bot>?start=<token>`; 503 если Telegram выключен |
+| POST | `/public/appointments` | создать запись + согласия (`pd`, `reminders`, `telegram`) + Telegram-уведомления |
 | GET | `/public/appointments/{public_id}` | детали |
-| POST | `/public/appointments/{public_id}/cancel` | отмена |
+| POST | `/public/appointments/{public_id}/cancel` | отмена; planned-напоминания → `skipped` |
 
 ### Админские (`X-Internal-Token` + Bearer JWT)
 
@@ -176,15 +181,18 @@ doctor-lor-13.12.2026/
 | GET/POST | `/admin/schedule/exceptions`, DELETE `/admin/schedule/exceptions/{id}` |
 | GET/POST | `/admin/services`, PATCH/DELETE `/admin/services/{id}` |
 | GET/PUT | `/admin/content/{key}` |
-| GET | `/admin/notifications` |
+| GET | `/admin/notifications` (канал, тип, статус, `sent_at/failed_at/attempts/provider_message_id/error`, без `chat_id`) |
 | GET | `/admin/audit` (owner) |
 | GET/POST | `/admin/users` (owner), PATCH/DELETE `/admin/users/{id}` (owner) |
 
-### Внутренний
+### Внутренние
 
-| Метод | Путь | Назначение |
+| Метод | Путь | Защита / назначение |
 |---|---|---|
-| POST | `/internal/attempts` | rate limit gate (200 `{allowed}`) |
+| POST | `/internal/attempts` | `X-Internal-Token`; rate limit gate/admin |
+| POST | `/internal/notifications/run` | `X-Cron-Token` (`CRON_SECRET`, fail closed 401); идемпотентная отправка Telegram |
+| POST | `/internal/telegram/webhook` | `X-Telegram-Bot-Api-Secret-Token` (`TELEGRAM_WEBHOOK_SECRET`, fail closed 401); только private `/start <token>` и `/stop`; `/start` rate limit 1/5 с на chat_id |
+| GET | `/health` | без токена; проверка API+БД |
 
 ## 8. Данные
 
@@ -192,7 +200,8 @@ doctor-lor-13.12.2026/
 
 - `doctors`, `service_categories`, `services` — врач и прайс.
 - `schedule_templates`, `schedule_exceptions` — расписание.
-- `appointments`, `consent_logs`, `notification_logs` — записи и журналы.
+- `appointments`, `consent_logs`, `notification_logs` — записи и журналы (в `notification_logs`: `channel=telegram`, статусы `planned/sending/sent/failed/skipped` + legacy mock, `sent_at/failed_at/locked_at/attempts/provider_message_id/error/recipient_chat_id`).
+- `telegram_bindings` — привязка телефон → `chat_id`/`is_active`/`token_hash` (SHA-256)/`token_expires_at`/метаданные согласия (`consent_granted_at`, версия, IP-хеш, UA).
 - `site_contents` — редактируемый контент.
 - `admin_users`, `login_attempts`, `audit_logs` — доступы и аудит.
 
@@ -202,26 +211,27 @@ doctor-lor-13.12.2026/
 
 - Gate: HMAC cookie `demo_access`, HttpOnly, SameSite=Lax, Secure на HTTPS, 8 ч.
 - Admin: JWT HS256 в HttpOnly `admin_token`; API проверяет подпись и пользователя; logout очищает cookie.
-- API: `X-Internal-Token` на всех `/public`, `/admin`, `/internal`; браузер не видит токен.
-- Rate limit: 5 ошибок / 10 минут для gate и admin; `/internal/attempts`.
-- Секретный путь админки: `/admin` → 404, HMAC-rewrite секретного пути.
+- API: `X-Internal-Token` на `/public`, `/admin`, `/internal/attempts`; браузер не видит токен. Webhook Telegram (`/internal/telegram/webhook`) проверяет `X-Telegram-Bot-Api-Secret-Token`, cron (`/internal/notifications/run`) — `X-Cron-Token`; пустой/неверный секрет → 401 (fail closed).
+- Rate limit: 5 ошибок / 10 минут для gate и admin; `/internal/attempts`; `/start` бота — 1/5 с на chat_id (in-memory).
+- Секретный путь админки: `/admin` → 404, HMAC-rewrite секретного пути. Webhook Telegram исключён из gate-matcher, но защищён секретом Telegram.
+- Telegram-привязка: deep-link токен 48 hex, одноразовый, TTL 30 минут, в БД SHA-256; `/start` только private-чат.
 - Noindex/robots disallow all; демо не индексируется.
-- PII: демо-данные вымышленные; реальные ПДн вводить нельзя.
+- PII: демо-данные вымышленные; реальные ПДн вводить нельзя. `payload_preview` и ошибки Telegram-клиента без ФИО/телефона/chat_id/токена; `chat_id` не отдаётся админ-API.
 - Внутренние документы (`docs/`) не публикуются.
 
 ## 10. Локальный запуск
 
 ```bash
-cd /home/vlad/doctor-lor-13.12.2026
+cd /home/vlad/doctor-lor-12.2026
 set -a && . ./.env && set +a
 
 # API на SQLite
 cd api
-APP_ENV=development DATABASE_URL=sqlite+pysqlite:///./local.db alembic upgrade head
-APP_ENV=development DATABASE_URL=sqlite+pysqlite:///./local.db DEMO_ADMIN_PASSWORD=... python -m app.seed
+APP_ENV=development DATABASE_URL=sqlite+pysqlite:///./local.db ../.venv/bin/alembic upgrade head
+APP_ENV=development DATABASE_URL=sqlite+pysqlite:///./local.db DEMO_ADMIN_PASSWORD=... ../.venv/bin/python -m app.seed
 APP_ENV=development DATABASE_URL=sqlite+pysqlite:///./local.db \
   API_INTERNAL_TOKEN=... JWT_SECRET=... \
-  uvicorn app.main:app --host 127.0.0.1 --port 8000
+  ../.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
 
 # Web (в другом терминале)
 cd web
@@ -238,20 +248,21 @@ API_BASE_URL=http://127.0.0.1:8000 API_INTERNAL_TOKEN=... \
 
 | Что | Команда |
 |---|---|
-| API | `. .venv/bin/activate && APP_ENV=test pytest api/tests -q` |
-| Web unit | `cd web && npm run test:unit` |
-| Web типы/линт | `npm run typecheck && npm run lint` |
-| Web E2E | `PLAYWRIGHT_CHROME_PATH=... npx playwright test` |
-| Сборка | `npm run build` |
+| API | `APP_ENV=test .venv/bin/python -m pytest api/tests -q` (258 passed; у `.venv/bin/pytest` может быть устаревший shebang после переноса каталога) |
+| Web unit | `cd web && npm run test:unit` (185 passed, 14 файлов) |
+| Web типы/линт | `cd web && npm run typecheck && npm run lint` |
+| Web E2E | `cd web && PLAYWRIGHT_CHROME_PATH=... npx playwright test` (84 сценария; в окружении без Chromium не запускались) |
+| Сборка | `cd web && npm run build` |
 
-Chrome для E2E лежит в `/tmp/opencode/doctor-lor-chrome/chrome-linux64/chrome`.
+Chrome для E2E в этом окружении отсутствует; при наличии `PLAYWRIGHT_CHROME_PATH` или установленного Playwright Chromium.
 
 ## 12. Деплой
 
 - Vercel: `web/`, root directory `web`.
 - Render: `api/`, `render.yaml`.
-- Neon: Postgres, pooled connection string.
-- Полные шаги, env и seed: `docs/DEPLOY.md`.
+- Neon: Postgres, pooled connection string; миграция 0003 добавляет Telegram-таблицу/поля/статусы.
+- Telegram: `TELEGRAM_ENABLED`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_ADMIN_CHAT_ID`, `TELEGRAM_WEBHOOK_SECRET`, `CRON_SECRET` в Render env; webhook `POST /api/telegram/webhook`; внешний cron раз в минуту на `POST /internal/notifications/run` с `X-Cron-Token`.
+- Полные шаги, env, webhook/cron и seed: `docs/DEPLOY.md`.
 
 ## 13. Частые задачи
 
@@ -263,6 +274,8 @@ Chrome для E2E лежит в `/tmp/opencode/doctor-lor-chrome/chrome-linux64/
 - **Сменить пароль админа:** Пользователи → Изменить → новый пароль.
 - **Сменить секретный путь:** `ADMIN_ENTRY_PATH` в env + redeploy; старый перестаёт работать.
 - **Отключить онлайн-запись:** `is_bookable_online=false` у услуги или скрыть форму; телефон остаётся.
+- **Выключить Telegram-уведомления:** `TELEGRAM_ENABLED=false` в Render env + redeploy (строки остаются `planned`); для полного отключения также убрать внешний cron.
+- **Проверить отправку вручную:** `curl -s -X POST https://doctor-lor-api.onrender.com/internal/notifications/run -H "X-Cron-Token: $CRON_SECRET"`; статусы — в админке → «Уведомления».
 
 ## 14. Где искать ошибки
 

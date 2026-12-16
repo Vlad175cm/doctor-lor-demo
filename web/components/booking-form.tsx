@@ -8,14 +8,17 @@ import {
   formatAppointmentDate,
   formatSlotTime,
   isAtLeastOneMonthOld,
+  isTelegramDeepLink,
   normalizePhone,
+  parseSlotsPayload,
   serviceSlugFor,
+  slotReasonLabel,
   type DayOption,
   type PatientType,
   type VisitType,
 } from "@/lib/booking";
 import { formatPrice } from "@/lib/format";
-import type { PublicService } from "@/lib/types";
+import type { PublicService, SlotOption } from "@/lib/types";
 
 type AppointmentResponse = {
   public_id: string;
@@ -151,10 +154,11 @@ function SlotPicker({
   onSelect: (slot: string | null) => void;
   phone: PhoneContact;
 }) {
-  const [state, setState] = useState<"loading" | "ready" | "empty" | "error" | "expired">(
-    "loading",
-  );
-  const [slots, setSlots] = useState<string[]>([]);
+  const [state, setState] = useState<
+    "loading" | "ready" | "empty" | "error" | "expired" | "closed"
+  >("loading");
+  const [allSlots, setAllSlots] = useState<SlotOption[]>([]);
+  const [dayClosed, setDayClosed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const serviceId = service.id;
 
@@ -174,7 +178,8 @@ function SlotPicker({
           return;
         }
         if (isGateRedirect(response)) {
-          setSlots([]);
+          setAllSlots([]);
+          setDayClosed(false);
           setState("expired");
           return;
         }
@@ -185,16 +190,16 @@ function SlotPicker({
         if (controller.signal.aborted) {
           return;
         }
-        const list =
-          typeof data === "object" &&
-          data !== null &&
-          Array.isArray((data as { slots?: unknown }).slots)
-            ? (data as { slots: unknown[] }).slots.filter(
-                (slot): slot is string => typeof slot === "string",
-              )
-            : [];
-        setSlots(list);
-        setState(list.length > 0 ? "ready" : "empty");
+        const parsed = parseSlotsPayload(data);
+        setAllSlots(parsed.allSlots);
+        setDayClosed(parsed.dayClosed);
+        setState(
+          parsed.dayClosed
+            ? "closed"
+            : parsed.allSlots.length > 0
+              ? "ready"
+              : "empty",
+        );
       } catch {
         if (controller.signal.aborted) {
           return;
@@ -206,9 +211,22 @@ function SlotPicker({
     return () => controller.abort();
   }, [date, serviceId, attempt]);
 
+  useEffect(() => {
+    if (!selectedSlot) {
+      return;
+    }
+    const available = allSlots.some(
+      (slot) => slot.available && slot.start_at === selectedSlot,
+    );
+    if (state === "closed" || state === "empty" || (state === "ready" && !available)) {
+      onSelect(null);
+    }
+  }, [allSlots, onSelect, selectedSlot, state]);
+
   const retry = () => {
     setState("loading");
-    setSlots([]);
+    setAllSlots([]);
+    setDayClosed(false);
     setAttempt((value) => value + 1);
   };
 
@@ -250,6 +268,14 @@ function SlotPicker({
     );
   }
 
+  if (state === "closed" || dayClosed) {
+    return (
+      <p className="rounded-2xl border border-line bg-bg px-4 py-3 text-sm text-muted">
+        Кабинет не работает в этот день
+      </p>
+    );
+  }
+
   if (state === "empty") {
     return (
       <p className="rounded-2xl bg-bg px-4 py-3 text-sm text-muted">
@@ -265,11 +291,28 @@ function SlotPicker({
   return (
     <>
       <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
-        {slots.map((slot) => {
-          const active = selectedSlot === slot;
+        {allSlots.map((slot) => {
+          const time = formatSlotTime(slot.start_at);
+          if (!slot.available) {
+            const reason = slotReasonLabel(slot.reason);
+            return (
+              <button
+                key={slot.start_at}
+                type="button"
+                disabled
+                aria-disabled="true"
+                aria-label={`${time} — ${reason}`}
+                title={reason}
+                className="flex min-h-11 cursor-not-allowed items-center justify-center rounded-2xl border border-line bg-bg/50 px-2 text-sm font-semibold text-muted line-through opacity-60"
+              >
+                {time}
+              </button>
+            );
+          }
+          const active = selectedSlot === slot.start_at;
           return (
             <button
-              key={slot}
+              key={slot.start_at}
               type="button"
               aria-pressed={active}
               className={`flex min-h-11 items-center justify-center gap-1.5 rounded-2xl border px-2 text-sm font-semibold transition ${
@@ -277,10 +320,10 @@ function SlotPicker({
                   ? "border-brand bg-brand text-white"
                   : "border-line bg-card text-ink hover:border-brand/40 hover:text-brand"
               }`}
-              onClick={() => onSelect(slot)}
+              onClick={() => onSelect(slot.start_at)}
             >
               {active ? <Check className="h-3.5 w-3.5" /> : null}
-              {formatSlotTime(slot)}
+              {time}
             </button>
           );
         })}
@@ -324,6 +367,11 @@ export function BookingForm({
   const [guardianName, setGuardianName] = useState("");
   const [pdConsent, setPdConsent] = useState(false);
   const [remindersConsent, setRemindersConsent] = useState(false);
+  const [telegramConsent, setTelegramConsent] = useState(false);
+  const [telegramLinkUrl, setTelegramLinkUrl] = useState<string | null>(null);
+  const [telegramLoading, setTelegramLoading] = useState(false);
+  const [telegramError, setTelegramError] = useState<string | null>(null);
+  const telegramRequestRef = useRef(0);
 
   const [nameTouched, setNameTouched] = useState(false);
   const [phoneTouched, setPhoneTouched] = useState(false);
@@ -455,6 +503,25 @@ export function BookingForm({
     setServicesVersion((value) => value + 1);
   };
 
+  const resetTelegramLink = () => {
+    telegramRequestRef.current += 1;
+    setTelegramLinkUrl(null);
+    setTelegramLoading(false);
+    setTelegramError(null);
+  };
+
+  const handlePhoneChange = (value: string) => {
+    setPhoneInput(value);
+    resetTelegramLink();
+  };
+
+  const handleTelegramConsentChange = (checked: boolean) => {
+    setTelegramConsent(checked);
+    if (!checked) {
+      resetTelegramLink();
+    }
+  };
+
   const resetForm = () => {
     setAppointment(null);
     setFormError(null);
@@ -467,6 +534,8 @@ export function BookingForm({
     setGuardianName("");
     setPdConsent(false);
     setRemindersConsent(false);
+    setTelegramConsent(false);
+    resetTelegramLink();
     setSelectedSlot(null);
     setSelectedDate(days[1]?.iso ?? days[0]?.iso ?? null);
     setNameTouched(false);
@@ -476,6 +545,59 @@ export function BookingForm({
     setSlotsVersion((value) => value + 1);
     window.scrollTo(0, 0);
   };
+
+  async function handleTelegramLink() {
+    if (!normalizedPhone || !telegramConsent || telegramLoading) {
+      return;
+    }
+    const requestId = telegramRequestRef.current + 1;
+    telegramRequestRef.current = requestId;
+    setTelegramLoading(true);
+    setTelegramError(null);
+    setTelegramLinkUrl(null);
+
+    try {
+      const response = await fetch("/api/public/telegram/link", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phone: normalizedPhone, consent: true }),
+        cache: "no-store",
+        redirect: "manual",
+      });
+      if (requestId !== telegramRequestRef.current) {
+        return;
+      }
+      if (isGateRedirect(response)) {
+        setTelegramError("Сессия истекла — войдите снова, чтобы подключить Telegram.");
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(`telegram link: ${response.status}`);
+      }
+      const data: unknown = await response.json();
+      if (requestId !== telegramRequestRef.current) {
+        return;
+      }
+      const deepLink =
+        typeof data === "object" && data !== null
+          ? (data as { deep_link?: unknown }).deep_link
+          : null;
+      if (!isTelegramDeepLink(deepLink)) {
+        throw new Error("telegram link: invalid payload");
+      }
+      setTelegramLinkUrl(deepLink);
+    } catch {
+      if (requestId === telegramRequestRef.current) {
+        setTelegramError(
+          "Не удалось подключить Telegram. Попробуйте ещё раз или отправьте запись без него.",
+        );
+      }
+    } finally {
+      if (requestId === telegramRequestRef.current) {
+        setTelegramLoading(false);
+      }
+    }
+  }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -495,7 +617,7 @@ export function BookingForm({
       ...(isChild ? { patient_birth_date: birthDate, guardian_name: trimmedGuardian } : {}),
       is_first_visit: visitType === "first",
       start_at: selectedSlot,
-      consents: { pd: true, reminders: remindersConsent },
+      consents: { pd: true, reminders: remindersConsent, telegram: telegramConsent },
     };
 
     try {
@@ -852,7 +974,7 @@ export function BookingForm({
               value={phoneInput}
               aria-invalid={phoneTouched && phoneInput.trim() !== "" && !phoneValid}
               aria-describedby="booking-phone-hint"
-              onChange={(event) => setPhoneInput(event.target.value)}
+              onChange={(event) => handlePhoneChange(event.target.value)}
               onBlur={() => setPhoneTouched(true)}
               className={`mt-1.5 ${inputClass}`}
               placeholder="+7 900 000-00-00"
@@ -965,6 +1087,67 @@ export function BookingForm({
                 ) : null}
               </div>
             </>
+          ) : null}
+        </div>
+
+        <div className="mt-4 rounded-2xl border border-line bg-bg/50 p-4">
+          <p className="text-sm font-semibold text-ink">
+            Уведомления в Telegram{" "}
+            <span className="font-normal text-muted">(необязательно)</span>
+          </p>
+          <p className="mt-1 text-xs leading-relaxed text-muted">
+            Подтверждение записи и напоминания придут в Telegram, если открыть бота и
+            нажать Start. Запись можно отправить и без Telegram.
+          </p>
+          <label
+            htmlFor="booking-consent-telegram"
+            className="mt-3 flex items-start gap-3"
+          >
+            <input
+              id="booking-consent-telegram"
+              type="checkbox"
+              checked={telegramConsent}
+              onChange={(event) => handleTelegramConsentChange(event.target.checked)}
+              className="mt-0.5 h-5 w-5 shrink-0 rounded border-line accent-[var(--brand)]"
+            />
+            <span className="text-sm leading-relaxed text-ink">
+              Согласен получать подтверждение и напоминания о записи в Telegram
+            </span>
+          </label>
+          <div className="mt-3 flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={!phoneValid || !telegramConsent || telegramLoading}
+              onClick={handleTelegramLink}
+            >
+              {telegramLoading ? "Подключаем…" : "Подключить Telegram"}
+            </button>
+            {telegramConsent && telegramLinkUrl ? (
+              <a
+                href={telegramLinkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-primary btn-sm"
+              >
+                Открыть бота и нажать Start
+              </a>
+            ) : null}
+          </div>
+          {telegramConsent && !phoneValid ? (
+            <p className="mt-1.5 text-xs text-muted">
+              Укажите корректный телефон, чтобы подключить Telegram.
+            </p>
+          ) : null}
+          {telegramConsent && telegramLinkUrl ? (
+            <p className="mt-1.5 text-xs text-muted">
+              Ссылка действует 30 минут. Откройте бота и нажмите Start.
+            </p>
+          ) : null}
+          {telegramError ? (
+            <p role="alert" className="mt-1.5 text-xs font-medium text-red-700">
+              {telegramError}
+            </p>
           ) : null}
         </div>
       </section>

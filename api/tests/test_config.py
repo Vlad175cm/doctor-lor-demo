@@ -16,6 +16,12 @@ _ENV_KEYS = (
     "DEMO_ADMIN_USERNAME",
     "DEMO_ADMIN_PASSWORD",
     "NOTIFICATIONS_ENABLED",
+    "TELEGRAM_ENABLED",
+    "TELEGRAM_BOT_TOKEN",
+    "TELEGRAM_BOT_USERNAME",
+    "TELEGRAM_ADMIN_CHAT_ID",
+    "TELEGRAM_WEBHOOK_SECRET",
+    "CRON_SECRET",
     "TIMEZONE",
 )
 
@@ -74,6 +80,42 @@ def test_timezone_is_validated_outside_production_too(env):
 
     with pytest.raises(ValidationError, match="Unknown TIMEZONE"):
         Settings()
+
+
+def test_telegram_settings_defaults(env):
+    settings = Settings()
+
+    assert settings.telegram_enabled is False
+    assert settings.telegram_bot_token == ""
+    assert settings.telegram_bot_username == ""
+    assert settings.telegram_admin_chat_id is None
+    assert settings.telegram_webhook_secret == ""
+    assert settings.cron_secret == ""
+
+
+def test_telegram_settings_read_from_env(env):
+    env.setenv("APP_ENV", "test")
+    env.setenv("TELEGRAM_ENABLED", "true")
+    env.setenv("TELEGRAM_BOT_TOKEN", "123:token")
+    env.setenv("TELEGRAM_BOT_USERNAME", "@doctorlorPZ_bot")
+    env.setenv("TELEGRAM_ADMIN_CHAT_ID", "-5309809779")
+    env.setenv("TELEGRAM_WEBHOOK_SECRET", "webhook-secret")
+    env.setenv("CRON_SECRET", "cron-secret")
+
+    settings = Settings()
+
+    assert settings.telegram_enabled is True
+    assert settings.telegram_bot_token == "123:token"
+    assert settings.telegram_bot_username == "@doctorlorPZ_bot"
+    assert settings.telegram_admin_chat_id == -5309809779
+    assert settings.telegram_webhook_secret == "webhook-secret"
+    assert settings.cron_secret == "cron-secret"
+
+
+def test_empty_telegram_admin_chat_id_is_none(env):
+    env.setenv("TELEGRAM_ADMIN_CHAT_ID", "")
+
+    assert Settings().telegram_admin_chat_id is None
 
 
 @pytest.mark.parametrize("environment", ["development", "test", "DEVELOPMENT"])

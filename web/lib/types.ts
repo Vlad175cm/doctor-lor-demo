@@ -28,3 +28,23 @@ export type PublicService = {
   category: { slug: string; name: string };
   sort_order: number;
 };
+
+/** One start in the public slot grid (`GET /api/public/slots`). */
+export type SlotOption = {
+  start_at: string;
+  available: boolean;
+  reason: string | null;
+};
+
+/** Shape returned by `GET /api/public/slots`. */
+export type SlotList = {
+  slots: string[];
+  all_slots?: SlotOption[];
+  day_closed?: boolean;
+};
+
+/** Response of `POST /api/public/telegram/link`. */
+export type TelegramLinkResponse = {
+  deep_link: string;
+  expires_at: string;
+};
