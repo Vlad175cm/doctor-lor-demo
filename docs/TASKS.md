@@ -22,7 +22,7 @@
 - [x] **T-030** Очистка локальной базы от тестовых данных — завершена 2026-12-14 — backup в /tmp, оставлен lyzlov
 - [x] **T-032** Техническая .docx-документация и сообщение для ИТ-специалиста — завершена 2026-12-14 — `/home/vlad/Доктор-ЛОР_техническая-документация.docx` (стек, архитектура, карта кода, доступы, 20 вопросов), `/home/vlad/Доктор-ЛОР_сообщение-ИТ-специалисту.txt`; в git не коммитить (пароли)
 - [x] **T-033** Очистка Neon от тестовых данных — завершена 2026-12-14 — удалены 3 записи, журналы, попытки входа и тестовый админ `ivanova`; оставлены `lyzlov`, 32 услуги, расписание и контент; бэкап `/home/vlad/backups/neon-cleanup-20261214-210341.json`
-- [x] **T-034** Telegram-уведомления, слоты disabled и свободные окна админки — завершена 2026-12-16 — бот `@doctorlorPZ_bot`, группа «ДокторЛор», миграция 0003, `all_slots`/`day_closed`, блокировка исключений, исправления вёрстки; API 258 passed, web unit 185 passed, typecheck/lint/build OK; ревью backend APPROVE, frontend после исправлений — см. CHANGELOG/план `docs/plans/2026-12-16-telegram-slots-admin.md`
+- [x] **T-034** Telegram-уведомления, слоты disabled и свободные окна админки — завершена 2026-12-16 — бот `@doctorlorPZ_bot`, группа «ДокторЛор», миграция 0003 (Neon применена), `all_slots`/`day_closed`, блокировка исключений, исправления вёрстки; API 258 passed, web unit 185 passed, typecheck/lint/build OK; ревью backend APPROVE, frontend APPROVE; live-деплой Vercel/Render, webhook и cron-job `9094462`, тестовая запись → `sent`; см. CHANGELOG/план `docs/plans/2026-12-16-telegram-slots-admin.md`
 
 ## DONE
 - [x] **T-001** Исследовать материалы и собрать опросник — завершена 2026-12-13 — CHANGELOG: 2026-12

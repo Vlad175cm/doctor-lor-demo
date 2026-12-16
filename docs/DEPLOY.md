@@ -6,6 +6,7 @@
 - API: `https://doctor-lor-api.onrender.com`
 - БД: Neon `doctor-lor-demo`
 - Доступы и секретный путь админки: только в env и `~/.config/doctor-lor/deploy.env` (не в git).
+- Telegram live (16.12.2026): бот `@doctorlorPZ_bot`, группа «ДокторЛор`, Render env заданы, Neon `0003 (head)`, webhook `https://doctor-lor-demo.vercel.app/api/telegram/webhook` зарегистрирован, cron-job.org job `9094462` раз в минуту вызывает `POST /internal/notifications/run` → 200; тестовая запись доставлена в группу (`sent`), затем удалена.
 
 > Демо для проверки ИТ-специалистом. Vercel, Render и Neon — не российская инфраструктура. Реальные персональные данные пациентов сюда вводить нельзя. Для продакшена нужен переезд в РФ.
 >
